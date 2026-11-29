@@ -226,7 +226,7 @@ module Dalli
 
       # The idle time before the first keepalive probe is TCP_KEEPIDLE on
       # Linux and TCP_KEEPALIVE on macOS. Each is nil where the engine doesn't
-      # define it (JRuby defines only TCP_KEEPALIVE, and rejects it).
+      # define it (JRuby on macOS defines only TCP_KEEPALIVE, and rejects it).
       KEEPALIVE_IDLE = if ::Socket.const_defined?(:TCP_KEEPIDLE)
                          ::Socket::TCP_KEEPIDLE
                        elsif ::Socket.const_defined?(:TCP_KEEPALIVE)

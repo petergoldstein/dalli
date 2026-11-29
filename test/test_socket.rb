@@ -246,7 +246,7 @@ describe 'Dalli::Socket::TCP keepalive timing' do
     @sock.getsockopt(Socket::IPPROTO_TCP, optname).int
   end
 
-  # JRuby defines TCP_KEEPALIVE but rejects it, and defines neither of the others
+  # On macOS, JRuby defines TCP_KEEPALIVE but rejects it, and defines neither of the others
   def skip_unless_supported(optname)
     skip 'this engine has no such socket option' unless optname
 
