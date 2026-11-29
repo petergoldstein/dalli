@@ -224,6 +224,101 @@ describe 'Dalli::Socket::TCP' do
   end
 end
 
+describe 'Dalli::Socket::TCP keepalive timing' do
+  idle = if Socket.const_defined?(:TCP_KEEPIDLE) then Socket::TCP_KEEPIDLE
+         elsif Socket.const_defined?(:TCP_KEEPALIVE) then Socket::TCP_KEEPALIVE
+         end
+
+  before do
+    @server = TCPServer.new('127.0.0.1', 0)
+  end
+
+  after do
+    @sock&.close
+    @server.close
+  end
+
+  def open_socket(**options)
+    @sock = Dalli::Socket::TCP.open('127.0.0.1', @server.addr[1], { socket_timeout: 1, keepalive: true }.merge(options))
+  end
+
+  def tcp_option(optname)
+    @sock.getsockopt(Socket::IPPROTO_TCP, optname).int
+  end
+
+  # JRuby defines TCP_KEEPALIVE but rejects it, and defines neither of the others
+  def skip_unless_supported(optname)
+    skip 'this engine has no such socket option' unless optname
+
+    probe = TCPSocket.new('127.0.0.1', @server.addr[1])
+    probe.getsockopt(Socket::IPPROTO_TCP, optname)
+  rescue Errno::ENOPROTOOPT, Errno::EOPNOTSUPP
+    skip 'this engine rejects the socket option'
+  ensure
+    probe&.close
+  end
+
+  it 'lowers the idle time to 120 seconds by default' do
+    skip_unless_supported(idle)
+    plain = TCPSocket.new('127.0.0.1', @server.addr[1])
+    kernel_idle = plain.getsockopt(Socket::IPPROTO_TCP, idle).int
+    open_socket
+
+    assert_equal [kernel_idle, Dalli::Socket::TCP::DEFAULT_KEEPALIVE_IDLE].min, tcp_option(idle)
+  ensure
+    plain&.close
+  end
+
+  it "doesn't raise an idle time the host has set lower" do
+    skip_unless_supported(idle)
+    sock = TCPSocket.new('127.0.0.1', @server.addr[1])
+    sock.setsockopt(Socket::IPPROTO_TCP, idle, 30)
+    Dalli::Socket::TCP.lower_keepalive_option(sock, idle, Dalli::Socket::TCP::DEFAULT_KEEPALIVE_IDLE)
+
+    assert_equal 30, sock.getsockopt(Socket::IPPROTO_TCP, idle).int
+  ensure
+    sock&.close
+  end
+
+  it 'sets the idle time, interval and count it is given' do
+    skip_unless_supported(idle)
+    open_socket(keepalive_idle: 200, keepalive_interval: 20, keepalive_count: 4)
+
+    assert_equal 200, tcp_option(idle)
+    assert_equal 20, tcp_option(Socket::TCP_KEEPINTVL) if Socket.const_defined?(:TCP_KEEPINTVL)
+    assert_equal 4, tcp_option(Socket::TCP_KEEPCNT) if Socket.const_defined?(:TCP_KEEPCNT)
+  end
+
+  it "leaves the kernel's idle time with keepalive_idle: false" do
+    skip_unless_supported(idle)
+    plain = TCPSocket.new('127.0.0.1', @server.addr[1])
+    kernel_idle = plain.getsockopt(Socket::IPPROTO_TCP, idle).int
+    open_socket(keepalive_idle: false)
+
+    assert_equal kernel_idle, tcp_option(idle)
+  ensure
+    plain&.close
+  end
+
+  it 'sets no keepalive timing with keepalive: false' do
+    skip_unless_supported(idle)
+    plain = TCPSocket.new('127.0.0.1', @server.addr[1])
+    kernel_idle = plain.getsockopt(Socket::IPPROTO_TCP, idle).int
+    open_socket(keepalive: false, keepalive_idle: 200)
+
+    assert_equal kernel_idle, tcp_option(idle)
+    assert_equal 0, @sock.getsockopt(Socket::SOL_SOCKET, Socket::SO_KEEPALIVE).int
+  ensure
+    plain&.close
+  end
+
+  it 'connects where the engine has none of the options' do
+    open_socket(keepalive_idle: 200, keepalive_interval: 20, keepalive_count: 4)
+
+    refute_equal 0, @sock.getsockopt(Socket::SOL_SOCKET, Socket::SO_KEEPALIVE).int
+  end
+end
+
 describe 'Dalli::Socket::InstanceMethods#read_available' do
   # Returns scripted read_nonblock results in order and counts the calls
   def scripted_socket(results, buffered: false)

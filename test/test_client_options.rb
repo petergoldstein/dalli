@@ -90,4 +90,26 @@ describe 'Dalli client options' do
       end
     end
   end
+
+  describe 'keepalive timing' do
+    it 'accepts Integers in range, and false for keepalive_idle' do
+      dc = Dalli::Client.new('foo', keepalive_idle: 60, keepalive_interval: 15, keepalive_count: 5)
+
+      assert_equal 60, dc.instance_variable_get(:@options)[:keepalive_idle]
+      Dalli::Client.new('foo', keepalive_idle: false)
+      Dalli::Client.new('foo', keepalive_idle: 32_767, keepalive_interval: 32_767, keepalive_count: 127)
+    end
+
+    [
+      [:keepalive_idle, 0], [:keepalive_idle, 32_768], [:keepalive_idle, 60.5], [:keepalive_idle, '60'],
+      [:keepalive_idle, true], [:keepalive_interval, 0], [:keepalive_interval, false],
+      [:keepalive_count, 128], [:keepalive_count, -1]
+    ].each do |name, value|
+      it "rejects #{name}: #{value.inspect} when the client is created" do
+        error = assert_raises(ArgumentError) { Dalli::Client.new('foo', name => value) }
+
+        assert_includes error.message, name.to_s
+      end
+    end
+  end
 end
