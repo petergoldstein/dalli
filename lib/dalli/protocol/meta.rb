@@ -253,9 +253,11 @@ module Dalli
       # rubocop:disable-next Metrics/ParameterLists
       def decr_incr(incr, key, delta, ttl, initial, options = nil)
         ttl = initial ? TtlSanitizer.sanitize(ttl) : nil # Only set a TTL if we want to set a value on miss
-        # memcached stores an item created by ma's auto-create (N/J) for a
-        # base64-encoded key without its binary-key flag, and later replies
-        # name it with the raw key bytes. Create such counters with an add.
+        # memcached 1.6.45 and earlier store an item created by ma's
+        # auto-create (N/J) for a base64-encoded key without its binary-key
+        # flag, and later replies name it with the raw key bytes. Create such
+        # counters with an add. Fixed in 1.6.46; keep this while earlier
+        # versions are supported.
         return decr_incr_with_add(incr, key, delta, ttl, initial, options) if initial && KeyRegularizer.required?(key)
 
         write(RequestFormatter.meta_arithmetic(key: key, delta: delta, initial: initial, incr: incr, ttl: ttl,

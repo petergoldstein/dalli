@@ -146,7 +146,8 @@ describe 'requests larger than the socket buffer' do
                          { ssl_context: CertificateGenerator.ssl_context }) do
       dc = client_for(tls_port, ssl_context: CertificateGenerator.ssl_context, **small_buffers)
       expected = keys_and_values(8_000, 1_000)
-      # Set one at a time: memcached (1.6.27 to 1.6.45) leaves the end of a
+      # Set one at a time: memcached (memcached/memcached#1351, still open
+      # as of 1.6.46) leaves the end of a
       # TLS request of about 50 KB or more unread until something else
       # arrives, so a large set_multi, which gets no reply until its last
       # line, waits on it. Not Dalli's doing: a bare OpenSSL client sees it too.
