@@ -149,7 +149,7 @@ See the [5.0-Upgrade.md](5.0-Upgrade.md) guide for upgrade information.
 
 ### Counters and verify_reply_keys
 
-memcached names an item made by auto-create for a base64-encoded key (one with whitespace, control or non-ASCII characters) by its raw key bytes in later replies. Since 5.2.3, Dalli creates counters for such keys with an add rather than auto-create. Items created before then, or by other clients, can still be named that way until memcached releases a fix (1.6.45 and earlier behave this way). If keys passed to `incr` or `decr` with an initial value can contain untrusted input, set `verify_reply_keys: true` until then: multi-gets then ignore replies for keys they didn't request, at a cost of about 15% per multi-get.
+memcached 1.6.45 and earlier name an item made by auto-create for a base64-encoded key (one with whitespace, control or non-ASCII characters) by its raw key bytes in later replies. memcached 1.6.46 fixes this. Since 5.2.3, Dalli creates counters for such keys with an add rather than auto-create, but items created before then, or by other clients, can still be named that way on 1.6.45 and earlier. If your servers run 1.6.45 or earlier and keys passed to `incr` or `decr` with an initial value can contain untrusted input, upgrade memcached or set `verify_reply_keys: true`: multi-gets then ignore replies for keys they didn't request, at a cost of about 15% per multi-get.
 
 ## TLS
 

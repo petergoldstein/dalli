@@ -6,7 +6,7 @@ echo "Setting up Dalli development environment..."
 # Install memcached using the script from scripts directory
 echo "Installing memcached..."
 cd /workspace
-export MEMCACHED_VERSION=1.6.45
+export MEMCACHED_VERSION=1.6.46
 bash scripts/install_memcached.sh
 
 # Clean up memcached installation files
