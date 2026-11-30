@@ -19,7 +19,9 @@ module Dalli
     #
     # A transient network error is retried automatically. If a server stops
     # during the call and is still unreachable after retrying, raises
-    # Dalli::NetworkError without failover (see KeyGrouping).
+    # Dalli::NetworkError without failover (see KeyGrouping). Keys with no
+    # server available are not written; the others are, then
+    # Dalli::RingError is raised.
     #
     # A value that can't be marshalled or is over value_max_bytes is skipped;
     # the other keys are still stored, then the first such error is raised.
@@ -37,6 +39,7 @@ module Dalli
         servers = setup_requests(hash, ttl, req_options)
         finish_requests(servers)
       end
+      raise_for_unrouted!('written')
       raise @value_error if @value_error
     rescue Dalli::RetryableNetworkError => e
       Dalli.logger.debug { e.inspect }
