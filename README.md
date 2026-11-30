@@ -116,6 +116,17 @@ A request that failed after some of it was sent may have been applied by memcach
 
 A connection that sat unused for over a second is checked before the next request. If memcached (with `idle_timeout`), a load balancer or a firewall closed it meanwhile, Dalli reconnects before sending, so the request isn't lost and doesn't count as a failure. A connection dropped without the other end closing it can't be detected this way, and a request on it fails as above.
 
+TCP keepalive (`keepalive: true`, the default) keeps idle connections from being dropped that way. Linux and macOS wait 7200 seconds before the first keepalive probe, longer than many firewalls, NAT gateways and EC2 security group connection tracking (350 seconds by default on Nitro v6 instance types) keep an idle connection. So Dalli lowers that wait to 120 seconds on its own sockets, leaving it alone where the host already has it lower. The timing can be set per client:
+
+```ruby
+Dalli::Client.new('localhost:11211',
+  keepalive_idle: 60,      # seconds idle before the first probe (TCP_KEEPIDLE, TCP_KEEPALIVE on macOS); false keeps the kernel's
+  keepalive_interval: 15,  # seconds between probes (TCP_KEEPINTVL); the kernel's by default
+  keepalive_count: 4)      # unanswered probes before the connection is closed (TCP_KEEPCNT); the kernel's by default
+```
+
+Where the engine or platform doesn't support one of these, it's skipped and the kernel's timing applies. On Linux, CRuby, JRuby and TruffleRuby support all three. On macOS, JRuby supports none of them and TruffleRuby has no `keepalive_idle`.
+
 The multi-key operations (`get_multi`, `get_multi_cas`, `get_multi_with_metadata`, `set_multi` and `delete_multi`) skip a server that is already down when they start: its keys are missing from the result, or go to another server with `failover`. A server that fails during the operation is retried. If the retry can't connect to it, then without `failover` the operation raises `Dalli::NetworkError`, rather than returning that server's keys as misses or leaving them unwritten, and with `failover` its keys go to another server, or are left out when no server is left. If the retry connects but the server fails again, it's marked down partway through the operation, which raises `Dalli::NetworkError` with or without `failover`.
 
 A retried `get_multi` or `get_multi_cas` starts the batch again, so a block passed to either can be yielded a key it was already yielded before the error. Make the block safe to call twice for a key, or call the method without a block and use the Hash it returns. `get_multi_with_metadata` yields only after every server has replied, so its block sees each key once.

@@ -1202,7 +1202,24 @@ module Dalli
     def normalize_options(options)
       opts = options.except(:username, :password)
       opts[:expires_in] = ttl_to_i(:expires_in, opts[:expires_in]) if opts[:expires_in]
+      validate_keepalive_options!(opts)
       opts
+    end
+
+    # The largest values Linux accepts (MAX_TCP_KEEPIDLE, MAX_TCP_KEEPINTVL,
+    # MAX_TCP_KEEPCNT). A value it rejects would fail every connect, so it's
+    # checked when the client is created.
+    KEEPALIVE_OPTION_MAXIMUMS = { keepalive_idle: 32_767, keepalive_interval: 32_767, keepalive_count: 127 }.freeze
+    private_constant :KEEPALIVE_OPTION_MAXIMUMS
+
+    def validate_keepalive_options!(opts)
+      KEEPALIVE_OPTION_MAXIMUMS.each do |name, max|
+        value = opts[name]
+        next if value.nil? || (value == false && name == :keepalive_idle)
+        next if value.is_a?(Integer) && value.between?(1, max)
+
+        raise ArgumentError, "#{name} must be an Integer between 1 and #{max}, got #{value.inspect}"
+      end
     end
 
     REMOVED_OPTIONS = {

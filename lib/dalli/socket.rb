@@ -218,7 +218,62 @@ module Dalli
 
       def self.configure_tcp_options(sock, options)
         sock.setsockopt(::Socket::IPPROTO_TCP, ::Socket::TCP_NODELAY, true)
-        sock.setsockopt(::Socket::SOL_SOCKET, ::Socket::SO_KEEPALIVE, true) if options[:keepalive]
+        return unless options[:keepalive]
+
+        sock.setsockopt(::Socket::SOL_SOCKET, ::Socket::SO_KEEPALIVE, true)
+        configure_keepalive_timing(sock, options)
+      end
+
+      # The idle time before the first keepalive probe is TCP_KEEPIDLE on
+      # Linux and TCP_KEEPALIVE on macOS. Each is nil where the engine doesn't
+      # define it (JRuby on macOS defines only TCP_KEEPALIVE, and rejects it).
+      KEEPALIVE_IDLE = if ::Socket.const_defined?(:TCP_KEEPIDLE)
+                         ::Socket::TCP_KEEPIDLE
+                       elsif ::Socket.const_defined?(:TCP_KEEPALIVE)
+                         ::Socket::TCP_KEEPALIVE
+                       end
+      KEEPALIVE_INTERVAL = (::Socket::TCP_KEEPINTVL if ::Socket.const_defined?(:TCP_KEEPINTVL))
+      KEEPALIVE_COUNT = (::Socket::TCP_KEEPCNT if ::Socket.const_defined?(:TCP_KEEPCNT))
+      private_constant :KEEPALIVE_IDLE, :KEEPALIVE_INTERVAL, :KEEPALIVE_COUNT
+
+      # Seconds a connection may sit idle before the first keepalive probe,
+      # unless keepalive_idle says otherwise. Linux and macOS wait 7200, longer
+      # than many firewalls, NAT gateways and EC2 connection tracking (350 on
+      # Nitro v6) keep an idle connection, so they forget it and the next
+      # request on it waits out socket_timeout.
+      DEFAULT_KEEPALIVE_IDLE = 120
+
+      # keepalive_idle unset lowers the idle time to DEFAULT_KEEPALIVE_IDLE
+      # without raising one the host has set lower; false leaves the kernel's.
+      # keepalive_interval and keepalive_count are left to the kernel unless set.
+      def self.configure_keepalive_timing(sock, options)
+        idle = options[:keepalive_idle]
+        if idle.nil?
+          lower_keepalive_option(sock, KEEPALIVE_IDLE, DEFAULT_KEEPALIVE_IDLE)
+        elsif idle
+          set_keepalive_option(sock, KEEPALIVE_IDLE, idle)
+        end
+        set_keepalive_option(sock, KEEPALIVE_INTERVAL, options[:keepalive_interval]) if options[:keepalive_interval]
+        set_keepalive_option(sock, KEEPALIVE_COUNT, options[:keepalive_count]) if options[:keepalive_count]
+      end
+
+      def self.set_keepalive_option(sock, optname, value)
+        return unless optname
+
+        sock.setsockopt(::Socket::IPPROTO_TCP, optname, value)
+      rescue Errno::ENOPROTOOPT, Errno::EOPNOTSUPP
+        # The engine or platform doesn't support it; keepalive still works
+        # with the kernel's timing
+        nil
+      end
+
+      def self.lower_keepalive_option(sock, optname, value)
+        return unless optname
+
+        current = sock.getsockopt(::Socket::IPPROTO_TCP, optname).int
+        sock.setsockopt(::Socket::IPPROTO_TCP, optname, value) if current > value
+      rescue Errno::ENOPROTOOPT, Errno::EOPNOTSUPP
+        nil
       end
 
       def self.configure_socket_buffers(sock, options)
