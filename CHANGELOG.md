@@ -6,7 +6,7 @@ Unreleased
 
 Performance:
 
-- A value of 64 KB or more is no longer copied into a new String with its request line before it's sent: over TCP and Unix sockets it's written from the caller's String, so a large `set`, `add`, `replace`, `append` or `prepend` allocates about its own size less. A 700 KB `set` went from about 7.4k to 8.7k per second locally. TLS connections are unchanged (#PR)
+- A value of 64 KB or more is no longer copied into a new String with its request line before it's sent: over TCP and Unix sockets it's written from the caller's String, so a large `set`, `add`, `replace`, `append` or `prepend` allocates about its own size less. A 700 KB `set` went from about 7.4k to 8.7k per second locally. TLS connections are unchanged (#1343)
 
 New features:
 
