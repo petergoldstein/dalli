@@ -139,6 +139,42 @@ describe 'requests larger than the socket buffer' do
     end
   end
 
+  # A value of LARGE_VALUE_BYTES or more is sent from the caller's String,
+  # between the joined small requests around it
+  it 'sends large values and small ones together over TCP with a small send buffer' do
+    memcached_persistent(:meta, tcp_port) do
+      dc = client_for(tcp_port, **small_buffers)
+      large = Dalli::Protocol::ConnectionManager::LARGE_VALUE_BYTES
+      expected = keys_and_values(60, 100).merge(keys_and_values(20, large * 3).transform_keys { |k| "big-#{k}" })
+
+      assert_large_requests_work(dc, expected)
+      dc.quiet { expected.each { |key, value| dc.set(key, value) } }
+
+      assert_equal expected, dc.get_multi(expected.keys)
+      # A UTF-8 value is sent as its bytes; raw values come back as binary
+      utf8 = 'é' * large
+      dc.set('big-utf8', utf8)
+
+      assert_equal utf8.b, dc.get('big-utf8')
+      assert_connection_still_works(dc)
+      dc.close
+    end
+  end
+
+  it "doesn't keep a large value's String after set returns" do
+    memcached_persistent(:meta, tcp_port) do
+      dc = client_for(tcp_port)
+      value = +('v' * (Dalli::Protocol::ConnectionManager::LARGE_VALUE_BYTES * 2))
+      dc.quiet do
+        dc.set('large-value-key', value)
+        value.replace('changed')
+      end
+
+      assert_equal 'v' * (Dalli::Protocol::ConnectionManager::LARGE_VALUE_BYTES * 2), dc.get('large-value-key')
+      dc.close
+    end
+  end
+
   it 'works over TLS with a small send buffer' do
     skip "jruby-openssl can't read while a write is pending" if RUBY_ENGINE == 'jruby'
 
@@ -146,10 +182,9 @@ describe 'requests larger than the socket buffer' do
                          { ssl_context: CertificateGenerator.ssl_context }) do
       dc = client_for(tls_port, ssl_context: CertificateGenerator.ssl_context, **small_buffers)
       expected = keys_and_values(8_000, 1_000)
-      # Set one at a time: memcached (memcached/memcached#1351, still open
-      # as of 1.6.46) leaves the end of a
-      # TLS request of about 50 KB or more unread until something else
-      # arrives, so a large set_multi, which gets no reply until its last
+      # Set one at a time: memcached (memcached/memcached#1351, still open as
+      # of 1.6.46) leaves the end of a TLS request of about 50 KB or more
+      # unread until something else arrives, so a large set_multi, which gets no reply until its last
       # line, waits on it. Not Dalli's doing: a bare OpenSSL client sees it too.
       expected.each { |key, value| dc.set(key, value) }
 
@@ -188,9 +223,9 @@ describe 'requests larger than the socket buffer' do
       Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
     end
 
-    def assert_fails_early(chunk, pause: nil, socket_timeout: 5, limit: 4, &call)
+    def assert_fails_early(chunk, pause: nil, socket_timeout: 5, limit: 4, **client_options, &call)
       memcached_mock(never_reading_server(chunk, pause), :start_unix, mock_path) do
-        dc = Dalli::Client.new(mock_path, socket_timeout: socket_timeout, socket_max_failures: 1)
+        dc = Dalli::Client.new(mock_path, socket_timeout: socket_timeout, socket_max_failures: 1, **client_options)
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
         assert_raises(Dalli::DalliError) { Timeout.timeout(10) { yield(dc) } }
@@ -216,6 +251,17 @@ describe 'requests larger than the socket buffer' do
 
     it 'fails on more replies than it was sent requests' do
       assert_fails_early("EN\r\n" * 16_384) { |dc| dc.get_multi(keys_and_values(5_000, 1).keys) }
+    end
+
+    # The large value is sent from its own String (see
+    # ConnectionManager#write_request_with_value), and the replies counted
+    # against all of the request's parts
+    it 'fails on more replies than requests while a large value is sent' do
+      # One burst, so only a count that covers every part catches it before
+      # socket_timeout
+      assert_fails_early("NS\r\n" * 1_000, pause: 30, value_max_bytes: 4_000_000) do |dc|
+        dc.set('large-value-key', 'v' * 3_000_000, nil, raw: true)
+      end
     end
 
     it 'fails on a value larger than max_response_bytes' do
