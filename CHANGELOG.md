@@ -4,6 +4,10 @@ Dalli Changelog
 Unreleased
 ==========
 
+Changes:
+
+- `set_multi` and `delete_multi` now raise `Dalli::RingError` when some keys have no server available, as `set` and `delete` do, after writing or deleting the keys that do. Before, without `failover` the keys for a server already down when the call started were skipped without an error, as were all keys when no server was left with `failover`. `get_multi` and the other reads still report such keys as misses (#1342)
+
 Performance:
 
 - A value of 64 KB or more is no longer copied into a new String with its request line before it's sent: over TCP and Unix sockets it's written from the caller's String, so a large `set`, `add`, `replace`, `append` or `prepend` allocates about its own size less. A 700 KB `set` went from about 7.4k to 8.7k per second locally. TLS connections are unchanged (#1343)

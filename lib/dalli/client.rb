@@ -536,9 +536,12 @@ module Dalli
     # A transient network error is retried automatically. If a server stops
     # during the call and is still unreachable after retrying, raises
     # Dalli::NetworkError only with `failover: false`; with failover (the
-    # default) its keys go to another server, or are left out when no server
-    # is left. See "Network Errors and Retries" in the README. Keys already
-    # written to other servers before an error are not rolled back.
+    # default) its keys go to another server. Keys with no server available
+    # (a server down when the call starts, without failover, or no server
+    # left with it) aren't written: the other keys are, then
+    # Dalli::RingError is raised, as #set raises for a key with no server.
+    # See "Network Errors and Retries" in the README. Keys already written to
+    # other servers before an error are not rolled back.
     #
     # @param hash [Hash] key-value pairs to set
     # @param ttl [Integer] time-to-live in seconds (optional, uses default if not provided)
@@ -547,6 +550,8 @@ module Dalli
     # @return [void]
     # @raise [Dalli::NetworkError] if a server stops during the call and is
     #   still unreachable after retrying, without failover
+    # @raise [Dalli::RingError] if some keys had no server available, after
+    #   writing the others
     #
     # Example:
     #   client.set_multi({ 'key1' => 'value1', 'key2' => 'value2' }, 300)
@@ -661,10 +666,12 @@ module Dalli
     #   is whichever one the caller asked for. This is best-effort: a transient
     #   network error is retried automatically, and keys handled before the
     #   error are not recounted, so the result may under-report when a retry
-    #   occurs. A server that stops during the call is handled as in
-    #   #set_multi.
+    #   occurs. A server that stops during the call, and keys with no server
+    #   available, are handled as in #set_multi.
     # @raise [Dalli::NetworkError] if a server stops during the call and is
     #   still unreachable after retrying, without failover
+    # @raise [Dalli::RingError] if some keys had no server available, after
+    #   deleting the others
     #
     # Example:
     #   client.delete_multi(['key1', 'key2', 'key3'])
@@ -909,8 +916,9 @@ module Dalli
     # propagates to the caller rather than being swallowed into a silently
     # wrong result, including (without failover) the server going down before
     # the retry, which single_server raises for. Otherwise finding no live
-    # server is still silent, matching Ring#keys_grouped_by_server dropping a
-    # key it can't route on both the single- and multi-server paths. Each
+    # server returns no results for the reads, as Ring#keys_grouped_by_server
+    # drops a key it can't route, and raises Dalli::RingError for the writes,
+    # as the pipelined writes do (see KeyGrouping#raise_for_unrouted!). Each
     # method sets retried before it retries; a local keeps its value across
     # a retry.
     def single_server_get_multi(keys, req_options = nil)
@@ -960,7 +968,7 @@ module Dalli
     def single_server_set_multi(hash, ttl, req_options)
       retried ||= false
       pairs = hash.transform_keys { |k| @key_manager.validate_key(k.to_s) }
-      return unless (server = single_server(retried: retried))
+      server = single_server(retried: retried) or raise Dalli::RingError, 'No server available'
 
       server.request(:write_multi_req, pairs, ttl, req_options)
     rescue Dalli::RetryableNetworkError => e
@@ -973,7 +981,7 @@ module Dalli
     def single_server_delete_multi(keys, req_options = nil)
       retried ||= false
       validated_keys = keys.map { |k| @key_manager.validate_key(k.to_s) }
-      return 0 unless (server = single_server(retried: retried))
+      server = single_server(retried: retried) or raise Dalli::RingError, 'No server available'
 
       server.request(:delete_multi_req, validated_keys, req_options)
     rescue Dalli::RetryableNetworkError => e

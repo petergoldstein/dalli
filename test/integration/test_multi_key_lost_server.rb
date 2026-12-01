@@ -6,7 +6,8 @@ require_relative '../helper'
 # in progress, and the retry then finds the server down. The multi-key
 # operations raise for that, as get and set do, rather than reporting the
 # server's keys as misses or leaving them unwritten. A server already down
-# when the operation starts is skipped, as before.
+# when the operation starts is skipped by the reads; set_multi and
+# delete_multi handle the other keys, then raise Dalli::RingError.
 #
 # Adapted from tests by @jaideeppyne in #1263.
 describe 'Multi-key operations when a server stops while connected' do
@@ -20,6 +21,7 @@ describe 'Multi-key operations when a server stops while connected' do
     set_multi: ->(client, keys) { client.set_multi(keys.to_h { |k| [k, 'new'] }) },
     delete_multi: ->(client, keys) { client.delete_multi(keys) }
   }.freeze
+  writes = %i[set_multi delete_multi].freeze
 
   def with_servers(count, **options)
     ports = [30_933, 30_934].first(count)
@@ -66,11 +68,17 @@ describe 'Multi-key operations when a server stops while connected' do
       end
     end
 
-    it "#{name} leaves the keys out with failover when its only server stops" do
+    write = writes.include?(name)
+
+    it "#{name} #{write ? 'raises RingError' : 'leaves the keys out'} with failover when its only server stops" do
       with_servers(1, failover: true) do |client, ports|
         MemcachedManager.stop(ports.first)
 
-        operation.call(client, keys)
+        if write
+          assert_raises(Dalli::RingError) { operation.call(client, keys) }
+        else
+          operation.call(client, keys)
+        end
       end
     end
 
@@ -82,13 +90,41 @@ describe 'Multi-key operations when a server stops while connected' do
       end
     end
 
-    it "#{name} skips a server that was down before it started" do
+    it "#{name} #{write ? 'raises RingError for' : 'skips'} a server that was down before it started" do
       with_servers(2) do |client|
         stop_later_server(client)
         client.close
 
-        operation.call(client, keys)
+        if write
+          assert_raises(Dalli::RingError) { operation.call(client, keys) }
+        else
+          operation.call(client, keys)
+        end
       end
+    end
+  end
+
+  it 'set_multi writes the keys that have a server before raising RingError' do
+    with_servers(2) do |client|
+      _, lost_keys = stop_later_server(client)
+      client.close
+
+      error = assert_raises(Dalli::RingError) { client.set_multi(keys.to_h { |k| [k, 'new'] }) }
+
+      assert_equal "No server available for #{lost_keys.size} keys, which were not written", error.message
+      assert_equal (keys - lost_keys).to_h { |k| [k, 'new'] }, client.get_multi(keys)
+    end
+  end
+
+  it 'delete_multi deletes the keys that have a server before raising RingError' do
+    with_servers(2) do |client|
+      _, lost_keys = stop_later_server(client)
+      client.close
+
+      error = assert_raises(Dalli::RingError) { client.delete_multi(keys) }
+
+      assert_equal "No server available for #{lost_keys.size} keys, which were not deleted", error.message
+      assert_empty client.get_multi(keys)
     end
   end
 

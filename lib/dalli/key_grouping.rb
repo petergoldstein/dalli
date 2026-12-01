@@ -6,10 +6,12 @@ module Dalli
   # PipelinedSetter and PipelinedDeleter. Each of them is created for one
   # operation, and retries the whole operation after a RetryableNetworkError.
   #
-  # A key with no server to go to is left out, as it always has been: a
-  # server that was down before the operation started is skipped, and with
-  # failover its keys go to another server. Without failover a retry is
-  # different. The server was there for the first attempt and failed while
+  # A key with no server to go to is left out: a server that was down before
+  # the operation started is skipped, and with failover its keys go to
+  # another server. get_multi reports such keys as misses. set_multi and
+  # delete_multi write the other keys, then raise Dalli::RingError (see
+  # #raise_for_unrouted!), as set and delete do for a key with no server.
+  # Without failover a retry is different. The server was there for the first attempt and failed while
   # serving it, so if the retry finds it unreachable, the operation raises
   # Dalli::NetworkError rather than returning that server's keys as misses or
   # leaving them unwritten. With failover the keys go to another server, or
@@ -24,7 +26,7 @@ module Dalli
     # action names the operation in the debug log ('get', 'set', 'delete')
     def groups_for_keys(keys, action)
       groups = @ring.keys_grouped_by_server(keys)
-      unrouted = groups.delete(nil)
+      @unrouted = unrouted = groups.delete(nil)
       check_unrouted!(unrouted) unless @ring.failover?
       if unrouted
         Dalli.logger.debug do
@@ -32,6 +34,14 @@ module Dalli
         end
       end
       groups
+    end
+
+    # For the writes: once the keys that had a server are done, raises if any
+    # had none. verb says what didn't happen to them ('written', 'deleted').
+    def raise_for_unrouted!(verb)
+      return unless @unrouted
+
+      raise Dalli::RingError, "No server available for #{@unrouted.length} keys, which were not #{verb}"
     end
 
     # The first attempt records the keys that already had no server; a retry
