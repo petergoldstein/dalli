@@ -29,15 +29,18 @@ module Dalli
     #   error are not recounted, so the result may under-report when a retry
     #   occurs. If a server stops during the call and is still unreachable
     #   after retrying, raises Dalli::NetworkError without failover (see
-    #   KeyGrouping).
+    #   KeyGrouping). Keys with no server available are not deleted; the
+    #   others are, then Dalli::RingError is raised.
     ##
     def process(keys, req_options = nil)
       return 0 if keys.empty?
 
-      @ring.lock do
+      deleted = @ring.lock do
         groups = setup_requests(keys, req_options)
         finish_requests(groups)
       end
+      raise_for_unrouted!('deleted')
+      deleted
     rescue Dalli::RetryableNetworkError => e
       Dalli.logger.debug { e.inspect }
       Dalli.logger.debug { 'retrying pipelined deletes because of network error' }
