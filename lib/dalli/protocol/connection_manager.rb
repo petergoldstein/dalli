@@ -431,6 +431,24 @@ module Dalli
         error_on_request!(e)
       end
 
+      # A value at least this large is buffered as it is, between its request
+      # line and terminator, rather than copied into one String with them.
+      # It's past WRITE_BUFFER_FLUSH_BYTES, so it's sent before the call
+      # returns and the buffer never keeps the caller's String.
+      LARGE_VALUE_BYTES = WRITE_BUFFER_FLUSH_BYTES
+      VALUE_TERMINATOR = "\r\n"
+
+      # Writes a storage request: the request line, then value and its
+      # terminator. Only for a value of LARGE_VALUE_BYTES or more; a smaller
+      # one costs less copied into the request.
+      def write_request_with_value(request, value)
+        @write_buffer << request << value << VALUE_TERMINATOR
+        @write_buffer_bytes += request.bytesize + value.bytesize + VALUE_TERMINATOR.bytesize
+        flush_write_buffer
+      rescue SystemCallError, *TIMEOUT_ERRORS, *SSL_ERRORS, IOError => e
+        error_on_request!(e)
+      end
+
       # Non-blocking read.  Here to support the operation
       # of the get_multi operation. Held replies come first.
       def read_available(...)
@@ -589,12 +607,20 @@ module Dalli
 
         # Set before writing: a write that fails may still have sent some bytes
         @request_sent = true if @request_in_progress
-        data = @write_buffer.size == 1 ? @write_buffer.first : joined_write_buffer
-        @unanswered_bytes += data.bytesize
-        if @unanswered_bytes <= BLOCKING_WRITE_BYTES
-          write_blocking(data)
+        # A large value is sent from its own String outside TLS, which gains
+        # nothing from it, as each write becomes its own TLS record
+        if @write_buffer_bytes >= LARGE_VALUE_BYTES && @write_buffer.size > 1 &&
+           !@sock.is_a?(OpenSSL::SSL::SSLSocket)
+          @unanswered_bytes += @write_buffer_bytes
+          send_chunks_while_reading(write_buffer_chunks)
         else
-          send_while_reading(data)
+          data = @write_buffer.size == 1 ? @write_buffer.first : joined_write_buffer
+          @unanswered_bytes += data.bytesize
+          if @unanswered_bytes <= BLOCKING_WRITE_BYTES
+            write_blocking(data)
+          else
+            send_while_reading(data)
+          end
         end
         discard_write_buffer
       end
@@ -615,10 +641,22 @@ module Dalli
       def send_while_reading(data)
         return write_blocking(data) if HALF_DUPLEX_TLS && @sock.is_a?(OpenSSL::SSL::SSLSocket)
 
+        send_chunk_while_reading(data, nil, false)
+      end
+
+      # As #send_while_reading, for the buffer in several Strings (see
+      # #write_buffer_chunks), sent in order
+      def send_chunks_while_reading(chunks)
+        counted = false
+        chunks.each { |chunk| counted = send_chunk_while_reading(chunk, chunks, counted) }
+      end
+
+      # Sends data, one of chunks when that's given. Returns whether the
+      # lines sent in this flush have been counted.
+      def send_chunk_while_reading(data, chunks, counted)
         total = data.bytesize
         sent = 0
         deadline = nil
-        counted = false
         while sent < total
           rest = sent.zero? ? data : data.byteslice(sent, total - sent)
           result = @sock.write_nonblock(rest, exception: false)
@@ -627,11 +665,18 @@ module Dalli
             deadline = nil
           else
             # Replies can only be held from here, so the lines are counted now
-            counted ||= (@held_replies ||= HeldReplies.new(max_reply_value_bytes)).count_lines(data)
+            counted ||= count_lines_sent(chunks || [data])
             deadline ||= write_deadline
             wait_to_send(result, deadline)
           end
         end
+        counted
+      end
+
+      def count_lines_sent(chunks)
+        held = (@held_replies ||= HeldReplies.new(max_reply_value_bytes))
+        chunks.each { |chunk| held.count_lines(chunk) }
+        true
       end
 
       # Waits until the socket takes more, holding any replies that arrive.
@@ -711,20 +756,46 @@ module Dalli
         error_on_request!("Reply line without CRLF in the first #{MAX_LINE_BYTES} bytes")
       end
 
+      def joined_write_buffer
+        joined_parts(@write_buffer, @write_buffer_bytes)
+      end
+
       # Joined as bytes: requests can mix UTF-8 and binary strings, which
       # String#<< refuses to combine when both hold non-ASCII bytes
       if String.method_defined?(:append_as_bytes)
-        def joined_write_buffer
-          out = String.new(capacity: @write_buffer_bytes, encoding: Encoding::BINARY)
-          @write_buffer.each { |part| out.append_as_bytes(part) }
+        def joined_parts(parts, bytes)
+          out = String.new(capacity: bytes, encoding: Encoding::BINARY)
+          parts.each { |part| out.append_as_bytes(part) }
           out
         end
       else
-        def joined_write_buffer
-          out = String.new(capacity: @write_buffer_bytes, encoding: Encoding::BINARY)
-          @write_buffer.each { |part| out << part.b }
+        def joined_parts(parts, bytes)
+          out = String.new(capacity: bytes, encoding: Encoding::BINARY)
+          parts.each { |part| out << part.b }
           out
         end
+      end
+
+      # The buffer as Strings to send in order: each large value as it is, and
+      # the parts between them joined, so small requests still go out together
+      def write_buffer_chunks
+        chunks = []
+        small = []
+        @write_buffer.each do |part|
+          if part.bytesize < LARGE_VALUE_BYTES
+            small << part
+          else
+            chunks << joined_small_parts(small) unless small.empty?
+            small = []
+            chunks << part
+          end
+        end
+        chunks << joined_small_parts(small) unless small.empty?
+        chunks
+      end
+
+      def joined_small_parts(parts)
+        parts.size == 1 ? parts.first : joined_parts(parts, parts.sum(&:bytesize))
       end
 
       def discard_write_buffer

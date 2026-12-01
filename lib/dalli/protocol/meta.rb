@@ -176,7 +176,7 @@ module Dalli
                                           ttl: ttl, mode: mode, quiet: quiet,
                                           **routing_token_kwargs(options))
               end
-        write(request_with_value(req, value))
+        write_request_with_value(req, value)
         finish_write(quiet)
       end
       # rubocop:enable Metrics/ParameterLists
@@ -197,7 +197,7 @@ module Dalli
         req = RequestFormatter.meta_set(key: key, value: value,
                                         cas: cas, ttl: ttl, mode: mode, quiet: quiet?,
                                         **routing_token_kwargs(options))
-        write(request_with_value(req, value))
+        write_request_with_value(req, value)
         finish_write(quiet?)
       end
 
@@ -205,6 +205,16 @@ module Dalli
       # UTF-16 value, or a routing token with non-ASCII characters next to a
       # binary value. memcached stores bytes, so join the bytes then. Joining
       # the Strings first keeps the common case free of extra checks.
+      # A large value is buffered as it is rather than copied into the
+      # request (see ConnectionManager#write_request_with_value)
+      def write_request_with_value(req, value)
+        if value.bytesize >= ConnectionManager::LARGE_VALUE_BYTES
+          @connection_manager.write_request_with_value(req, value)
+        else
+          write(request_with_value(req, value))
+        end
+      end
+
       def request_with_value(req, value)
         "#{req}#{value}#{TERMINATOR}"
       rescue Encoding::CompatibilityError

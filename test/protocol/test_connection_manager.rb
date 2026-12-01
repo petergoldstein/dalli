@@ -441,6 +441,21 @@ describe Dalli::Protocol::ConnectionManager do
     end
   end
 
+  describe 'sending a large value' do
+    it 'keeps each large value as it is and joins the small parts between them' do
+      large = Dalli::Protocol::ConnectionManager::LARGE_VALUE_BYTES
+      first = 'a' * large
+      second = 'b' * (large * 2)
+      buffer = ['ms x 1', "\r\n", first, "\r\nmn\r\n", 'ms y 2 ', second, "\r\n"]
+      connection_manager.instance_variable_set(:@write_buffer, buffer)
+      chunks = connection_manager.send(:write_buffer_chunks)
+
+      assert_equal ["ms x 1\r\n", first, "\r\nmn\r\nms y 2 ", second, "\r\n"], chunks
+      assert_same first, chunks[1]
+      assert_same second, chunks[3]
+    end
+  end
+
   describe 'failure counting' do
     let(:manager) { Dalli::Protocol::ConnectionManager.new('localhost', 11_211, :tcp, { socket_max_failures: 2 }) }
 
