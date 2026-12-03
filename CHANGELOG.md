@@ -4,6 +4,9 @@ Dalli Changelog
 Unreleased
 ==========
 
+5.5.0
+==========
+
 Changes:
 
 - `set_multi` and `delete_multi` now raise `Dalli::RingError` when some keys have no server available, as `set` and `delete` do, after writing or deleting the keys that do. Before, without `failover` the keys for a server already down when the call started were skipped without an error, as were all keys when no server was left with `failover`. `get_multi` and the other reads still report such keys as misses (#1342)
