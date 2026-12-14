@@ -9,6 +9,7 @@ description: Decide whether a Dalli fix belongs on the maintained stable branche
 
 | Branch | Ruby (`required_ruby_version`) | GitHub Release made by |
 |---|---|---|
+| `5-4-stable` | >= 3.3 | `release.yml` on tag push |
 | `5-3-stable` | >= 3.3 | `release.yml` on tag push |
 | `5-2-stable` | >= 3.3 | `release.yml` on tag push |
 | `5-1-stable` | >= 3.3 | `release.yml` on tag push |
@@ -44,7 +45,7 @@ cd ../dalli-bp-5-1
 git cherry-pick -x <commit>      # or apply by hand where the code differs
 ```
 
-- Adapt the change to that line's code. Keep its CHANGELOG entry under `Unreleased`.
+- Adapt the change to that line's code. Keep its CHANGELOG entry under `Unreleased`. A branch fresh from a release has no `Unreleased` section: add one above the latest version, and never put the entry inside a released section.
 - Run that line's checks:
   - `RBENV_VERSION=4.0.7 bundle exec rubocop`
   - `RBENV_VERSION=4.0.7 bundle exec rake`
