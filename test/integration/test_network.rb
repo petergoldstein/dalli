@@ -578,6 +578,56 @@ describe 'Network' do
         end
       end
 
+      # An exception raised into the thread (Thread#raise, Rack::Timeout)
+      # after connect sent version but before it read the reply (#1349).
+      it 'closes the connection when connect is interrupted before the version reply' do
+        interrupt = Class.new(Exception) # rubocop:disable Lint/InheritException
+        memcached(p, 19_191) do |dc|
+          dc.set('a', 'value of a')
+          dc.set('b', 'value of b')
+          server = dc.send(:ring).servers.first
+          server.close
+          processor = server.send(:response_processor)
+          processor.define_singleton_method(:version) { raise interrupt }
+
+          assert_raises(interrupt) { dc.get('a') }
+          processor.singleton_class.send(:remove_method, :version)
+
+          refute_predicate server, :connected?
+          assert_nil dc.get('missing')
+          assert_equal 'value of b', dc.get('b')
+          assert_equal 'value of a', dc.get('a')
+          assert_equal({ 'a' => 'value of a', 'b' => 'value of b' }, dc.get_multi('a', 'b'))
+        end
+      end
+
+      # pipeline_abort logs before it closes the connection. An interrupt
+      # there must still leave the connection closed or marked in progress.
+      it 'leaves no unread replies when an interrupt lands in pipeline_abort' do
+        interrupt = Class.new(Exception) # rubocop:disable Lint/InheritException
+        logger = Logger.new(nil)
+        logger.define_singleton_method(:debug) do |message = nil, &block|
+          message = block.call if block
+          raise interrupt if message.to_s.include?('stopped before reading all replies')
+        end
+        memcached(p, 19_191) do |dc|
+          # Incompressible, and more than the socket buffers hold, so replies
+          # are still arriving when the block stops the get_multi
+          values = 50.times.to_h { |x| ["key:#{x}", SecureRandom.hex(50_000)] }
+          values.each { |key, val| dc.set(key, val) }
+          old_logger = Dalli.logger
+          Dalli.logger = logger
+          begin
+            assert_raises(interrupt) { dc.get_multi(values.keys) { raise 'stop early' } }
+          ensure
+            Dalli.logger = old_logger
+          end
+
+          assert_equal values['key:3'], dc.get('key:3')
+          assert_equal values, dc.get_multi(values.keys)
+        end
+      end
+
       it 'passes a simple smoke test on a TCP socket' do
         memcached_persistent(p) do |dc, port|
           resp = dc.flush

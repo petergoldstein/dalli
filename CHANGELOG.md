@@ -1,6 +1,13 @@
 Dalli Changelog
 =====================
 
+Unreleased
+==========
+
+Bug fixes:
+
+- A connection is now closed when an exception raised into the thread (`Thread#raise`, `Timeout.timeout`, `Rack::Timeout`) stops it while connecting, before the SASL and `version` replies are read. The replies were left on a connection that counted as connected and idle. With the binary protocol every later request on it read the previous request's reply, so gets returned other keys' values. Likewise, a `get_multi` that stopped early ended the request before closing the connection; an interrupt between the two left the rest of the replies unread (#1352, reported by @fschwahn in #1349)
+
 4.3.12
 ==========
 

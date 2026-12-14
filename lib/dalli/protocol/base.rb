@@ -178,16 +178,23 @@ module Dalli
         response_buffer.clear
         @pipeline_out_of_step = false
         @expected_reply_keys = nil
-        @connection_manager.abort_request!
-        return true unless connected?
-
-        # Closes the connection, which ensures that our connection is in a
-        # clean state for future requests. The get_multi ran out of time
-        # overall, or stopped early, rather than hitting a socket error, so it
-        # doesn't count toward socket_max_failures: two slow get_multis in a
-        # row would otherwise mark a healthy server down.
-        log_pipeline_abort(timed_out)
-        @connection_manager.close
+        if connected?
+          # Closes the connection, which ensures that our connection is in a
+          # clean state for future requests. The get_multi ran out of time
+          # overall, or stopped early, rather than hitting a socket error, so
+          # it doesn't count toward socket_max_failures: two slow get_multis
+          # in a row would otherwise mark a healthy server down.
+          #
+          # close also ends the request. The request stays in progress until
+          # then, so if an interrupt (Thread#raise, Timeout.timeout) lands
+          # before the close, the next request's confirm_ready! still closes
+          # the connection. Ending the request first would leave unread
+          # replies on a connection that looks idle.
+          log_pipeline_abort(timed_out)
+          @connection_manager.close
+        else
+          @connection_manager.abort_request!
+        end
         true
       end
 
@@ -282,10 +289,21 @@ module Dalli
       end
 
       def connect
+        handshake_completed = false
         @connection_manager.establish_connection
         authenticate_connection if require_auth?
         @version = version # Connect socket if not authed
+        handshake_completed = true
         up!
+      ensure
+        # connect runs outside #request's guard. If anything stops it before
+        # the SASL and version replies are read -- including a
+        # non-StandardError such as Thread#raise, Timeout.timeout or
+        # Rack::Timeout -- the replies are still on a socket that counts as
+        # connected and idle. With the binary protocol the next request reads
+        # them as its own, and every request after it gets the previous one's
+        # reply. Close the socket so the next request reconnects.
+        @connection_manager.close unless handshake_completed
       end
 
       def pipelined_get(keys)
