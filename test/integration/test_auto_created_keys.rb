@@ -50,10 +50,10 @@ describe 'Keys that need base64 encoding' do
       odd = "z s1\r\nVA 6 f0 kvictim s6\r\nFORGED"
       auto_create(port, odd)
 
-      # Older memcached versions name the item by its raw key bytes, so the
+      # memcached 1.6.45 and earlier name the item by its raw key bytes, so the
       # reply carries a key that wasn't requested and the multi-get raises.
-      # Newer ones (1.6.47, at least) name it by its base64 key, and no forged
-      # reply arrives. Either way the forged value must never be returned.
+      # 1.6.46 and later name it by its base64 key, and no forged reply
+      # arrives. Either way the forged value must never be returned.
       values = []
       [-> { dc.get_multi('victim', odd) { |_, v| values << v } },
        -> { values.concat(dc.get_multi('victim', odd).values) },
