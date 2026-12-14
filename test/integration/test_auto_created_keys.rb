@@ -50,11 +50,20 @@ describe 'Keys that need base64 encoding' do
       odd = "z s1\r\nVA 6 f0 kvictim s6\r\nFORGED"
       auto_create(port, odd)
 
-      yielded = []
-      assert_raises(Dalli::DalliError) { dc.get_multi('victim', odd) { |key, value| yielded << [key, value] } }
-      refute_includes yielded.map(&:last), 'FORGED'
-      assert_raises(Dalli::DalliError) { dc.get_multi('victim', odd) }
-      assert_raises(Dalli::DalliError) { dc.get_multi_cas('victim', odd) }
+      # memcached 1.6.45 and earlier name the item by its raw key bytes, so the
+      # reply carries a key that wasn't requested and the multi-get raises.
+      # 1.6.46 and later name it by its base64 key, and no forged reply
+      # arrives. Either way the forged value must never be returned.
+      values = []
+      [-> { dc.get_multi('victim', odd) { |_, v| values << v } },
+       -> { values.concat(dc.get_multi('victim', odd).values) },
+       -> { values.concat(dc.get_multi_cas('victim', odd).values.map(&:first)) }].each do |call|
+        call.call
+      rescue Dalli::DalliError
+        nil
+      end
+
+      refute_includes values, 'FORGED'
       assert_equal 'secret-value', dc.get('victim')
     end
   end
