@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Dalli
-  VERSION = '5.4.0'
+  VERSION = '5.4.1'
 
   MIN_SUPPORTED_MEMCACHED_VERSION = '1.6.27'
 end
