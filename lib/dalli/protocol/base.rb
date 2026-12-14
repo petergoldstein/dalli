@@ -227,14 +227,21 @@ module Dalli
       # Returns nothing.
       def pipeline_abort
         clear_pipeline
-        @connection_manager.abort_request!
-        return true unless connected?
-
-        # Closes the connection, which ensures that our connection is in a
-        # clean state for future requests. This server didn't fail, so it
-        # doesn't count toward socket_max_failures.
-        Dalli.logger.debug { "#{name} get_multi stopped before reading all replies; closing the connection" }
-        @connection_manager.close
+        if connected?
+          # Closes the connection, which ensures that our connection is in a
+          # clean state for future requests. This server didn't fail, so it
+          # doesn't count toward socket_max_failures.
+          #
+          # close also ends the request, in an ensure. The request stays in
+          # progress until then, so if an interrupt (Thread#raise,
+          # Timeout.timeout) lands before the close, the next request's
+          # confirm_ready! still closes the connection. Ending the request
+          # first would leave unread replies on a connection that looks idle.
+          Dalli.logger.debug { "#{name} get_multi stopped before reading all replies; closing the connection" }
+          @connection_manager.close
+        else
+          @connection_manager.abort_request!
+        end
         true
       end
 
@@ -440,9 +447,20 @@ module Dalli
       end
 
       def connect
+        handshake_completed = false
         @connection_manager.establish_connection
         @version = version
+        handshake_completed = true
         up!
+      ensure
+        # connect runs outside #request's guard. If anything stops it before
+        # the version reply is read -- including a non-StandardError such as
+        # Thread#raise, Timeout.timeout or Async::Stop -- the reply is still
+        # on a socket that counts as connected and idle, and the next request
+        # would read it as its own. Close the socket so the next request
+        # reconnects. A local flag, as in #request, so an outer exception
+        # being handled doesn't count as a failure here.
+        @connection_manager.close unless handshake_completed
       end
 
       # return_cas = false leaves the c flag off each request, for callers
