@@ -1,7 +1,7 @@
 Dalli Changelog
 =====================
 
-Unreleased
+4.3.13
 ==========
 
 Bug fixes:
