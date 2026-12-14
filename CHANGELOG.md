@@ -4,6 +4,9 @@ Dalli Changelog
 Unreleased
 ==========
 
+5.5.1
+==========
+
 Bug fixes:
 
 - A connection is now closed when an exception raised into the thread (`Thread#raise`, `Timeout.timeout`, `Rack::Timeout`, `Async::Stop`) stops it while connecting, before the `version` reply is read. The reply was left on a connection that counted as connected and idle, so the next request failed with `Response error: VERSION`, and `version` returned the leftover reply and moved the failure to the call after it. Likewise, a `get_multi` that stopped early ended the request before closing the connection; an interrupt between the two left the rest of the replies unread, and the next `get` could return another key's value (#1351, #1350)
