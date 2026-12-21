@@ -370,6 +370,81 @@ describe Dalli::Protocol::Meta::ResponseProcessor do
     end
   end
 
+  describe '#arithmetic_multi' do
+    it 'reads each reply under the key it was for' do
+      expect_read_line('VA 1 ka')
+      expect_read_line('7')
+      expect_read_line('NF kb')
+      expect_read_line('NS kc')
+      expect_read_line('MN')
+
+      assert_equal [{ 'a' => 7, 'b' => nil, 'c' => false }, nil], processor.arithmetic_multi(%w[a b c])
+      io_source.verify
+    end
+
+    it 'checks a base64 key as sent' do
+      expect_read_line("VA 1 k#{Dalli::Protocol::Meta::KeyRegularizer.encode('a b')} b")
+      expect_read_line('3')
+      expect_read_line('MN')
+
+      assert_equal [{ 'a b' => 3 }, nil], processor.arithmetic_multi(['a b'])
+      io_source.verify
+    end
+
+    it 'accepts a reply without its key, by position' do
+      expect_read_line('VA 1')
+      expect_read_line('4')
+      expect_read_line('MN')
+
+      assert_equal [{ 'a' => 4 }, nil], processor.arithmetic_multi(['a'])
+      io_source.verify
+    end
+
+    it 'returns the first error reply, with nil for its key, after reading the rest' do
+      expect_read_line('CLIENT_ERROR cannot increment or decrement non-numeric value')
+      expect_read_line('VA 1 kb')
+      expect_read_line('2')
+      expect_read_line('MN')
+
+      values, error = processor.arithmetic_multi(%w[a b])
+
+      assert_equal({ 'a' => nil, 'b' => 2 }, values)
+      assert_instance_of Dalli::DalliError, error
+      io_source.verify
+    end
+
+    it 'raises for a reply that names another key' do
+      expect_read_line('VA 1 kother')
+
+      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
+    end
+
+    it 'raises for a key that only starts with the one requested' do
+      expect_read_line('NF kab')
+
+      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['b']) }
+    end
+
+    it 'raises for a line that is neither a reply nor an error' do
+      expect_read_line('HD ka')
+
+      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
+    end
+
+    it 'raises when the replies end early' do
+      expect_read_line('MN')
+
+      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
+    end
+
+    it 'raises for a reply after the last key' do
+      expect_read_line('NF ka')
+      expect_read_line('NF kb')
+
+      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
+    end
+  end
+
   describe '#stats' do
     it 'parses stat key-value pairs' do
       expect_read_line('STAT pid 12345')

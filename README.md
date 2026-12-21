@@ -112,7 +112,7 @@ It limits how long Dalli waits for a reply to start, which covers a server that 
 
 `get_multi` and `get_multi_cas` wait up to `socket_timeout` for any server to send more of its replies, on every engine. The wait starts again each time data arrives, so a large batch can take longer than `socket_timeout` in total. A server that sends nothing for `socket_timeout` counts as a failed read, as it would for `get`.
 
-A request that failed after some of it was sent may have been applied by memcached even though its reply never arrived. Dalli only sends such a request again when applying it twice is harmless: reads, `touch`, `set`, `replace` and `delete` without a CAS, and the multi-key operations. For `incr`, `decr`, `append`, `prepend`, `add`, writes with a CAS (`set_cas`, `replace_cas`, `delete_cas`, `cas`, `cas!`), and `get_with_metadata` with `vivify_ttl` or `recache_ttl` (which `fetch_with_lock` uses), it raises `Dalli::NetworkError` instead, since the write may or may not have happened. A retried `delete` can return false if the first attempt deleted the key.
+A request that failed after some of it was sent may have been applied by memcached even though its reply never arrived. Dalli only sends such a request again when applying it twice is harmless: reads, `touch`, `set`, `replace` and `delete` without a CAS, and the multi-key operations. For `incr`, `decr`, `append`, `prepend`, `add`, writes with a CAS (`set_cas`, `replace_cas`, `delete_cas`, `cas`, `cas!`), and `get_with_metadata` with `vivify_ttl` or `recache_ttl` (which `fetch_with_lock` uses), it raises `Dalli::NetworkError` instead, since the write may or may not have happened. `incr_multi` and `decr_multi` don't raise for that: they return `nil` for the keys of a server that failed after their requests were sent, and still return the other keys. A retried `delete` can return false if the first attempt deleted the key.
 
 A connection that sat unused for over a second is checked before the next request. If memcached (with `idle_timeout`), a load balancer or a firewall closed it meanwhile, Dalli reconnects before sending, so the request isn't lost and doesn't count as a failure. A connection dropped without the other end closing it can't be detected this way, and a request on it fails as above.
 
@@ -128,6 +128,8 @@ Dalli::Client.new('localhost:11211',
 Where the engine or platform doesn't support one of these, it's skipped and the kernel's timing applies. On Linux, CRuby, JRuby and TruffleRuby support all three. On macOS, JRuby supports none of them and TruffleRuby has no `keepalive_idle`.
 
 The multi-key reads (`get_multi`, `get_multi_cas` and `get_multi_with_metadata`) skip a server that is already down when they start: its keys are missing from the result, or go to another server with `failover`. `set_multi` and `delete_multi` write or delete the keys that have a server, then raise `Dalli::RingError` if any had none (a server down when they start, without `failover`, or no server left with it), as `set` and `delete` do for a single key. A server that fails during the operation is retried. If the retry can't connect to it, then without `failover` the operation raises `Dalli::NetworkError`, rather than returning that server's keys as misses or leaving them unwritten, and with `failover` its keys go to another server, or are left out of a read when no server is left. If the retry connects but the server fails again, it's marked down partway through the operation, which raises `Dalli::NetworkError` with or without `failover`.
+
+`incr_multi` and `decr_multi` return a value for every key, so they report a key they couldn't update as `nil` instead of raising: a key with no server available, or one whose server failed after the request may have been sent. A `nil` therefore doesn't mean the counter wasn't changed. A key whose server failed before anything was sent to it is sent again, to another server with `failover`.
 
 A retried `get_multi` or `get_multi_cas` starts the batch again, so a block passed to either can be yielded a key it was already yielded before the error. Make the block safe to call twice for a key, or call the method without a block and use the Hash it returns. `get_multi_with_metadata` yields only after every server has replied, so its block sees each key once.
 
@@ -207,7 +209,7 @@ gem 'opentelemetry-exporter-otlp' # or your preferred exporter
 
 When OpenTelemetry is loaded, Dalli creates spans for:
 - Single key operations: `get`, `set`, `delete`, `add`, `replace`, `incr`, `decr`, etc.
-- Multi-key operations: `get_multi`, `set_multi`, `delete_multi`
+- Multi-key operations: `get_multi`, `set_multi`, `delete_multi`, `incr_multi`, `decr_multi`
 - Advanced operations: `get_with_metadata`, `fetch_with_lock`
 
 ### Span Attributes

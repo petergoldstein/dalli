@@ -22,6 +22,8 @@ module Dalli
         VA = 'VA'
         VERSION = 'VERSION'
         SERVER_ERROR = 'SERVER_ERROR'
+        CLIENT_ERROR = 'CLIENT_ERROR'
+        ERROR = 'ERROR'
 
         VA_PREFIX = 'VA '
         # memcached can't store an item larger than 1 GiB (its -I maximum)
@@ -173,6 +175,43 @@ module Dalli
           return nil if tokens.first == NF
 
           read_line.to_i
+        end
+
+        # Reads the replies to multi_meta_arithmetic's requests, in the order
+        # sent, then its noop's MN. keys are the keys as sent. Returns
+        # [{ key => value }, error]: values as #decr_incr returns them, and the
+        # first error reply (a CLIENT_ERROR for a value that isn't a number),
+        # whose key gets nil. An error reply carries no key, so it's matched by
+        # position. A reply that names a different key, an MN that comes
+        # early, or any other line raises Dalli::UnexpectedReplyKeyError,
+        # since the replies after it can't be trusted.
+        def arithmetic_multi(keys)
+          values = {}
+          error = nil
+          keys.each do |key|
+            tokens = next_line_to_tokens
+            case tokens.first
+            when VA
+              check_reply_key!(tokens, key)
+              values[key] = read_line.to_i
+            when NF
+              check_reply_key!(tokens, key)
+              values[key] = nil
+            when NS, EX
+              check_reply_key!(tokens, key)
+              values[key] = false
+            when CLIENT_ERROR, SERVER_ERROR, ERROR
+              error ||= unexpected_error(tokens)
+              values[key] = nil
+            else
+              raise Dalli::UnexpectedReplyKeyError,
+                    "Expected the reply for #{key.inspect} to a multi-key incr or decr, got #{tokens.first.inspect}"
+            end
+          end
+          tokens = next_line_to_tokens
+          return [values, error] if tokens.first == MN
+
+          raise Dalli::UnexpectedReplyKeyError, "Extra reply to a multi-key incr or decr: #{tokens.first.inspect}"
         end
 
         def stats
@@ -407,9 +446,27 @@ module Dalli
         end
 
         def raise_unexpected!(tokens)
-          raise Dalli::ServerError, tokens.join(' ').to_s if tokens.first == SERVER_ERROR
+          raise unexpected_error(tokens)
+        end
 
-          raise Dalli::DalliError, "Response error: #{tokens.first}"
+        def unexpected_error(tokens)
+          return Dalli::ServerError.new(tokens.join(' ')) if tokens.first == SERVER_ERROR
+
+          Dalli::DalliError.new("Response error: #{tokens.first}")
+        end
+
+        # A reply that names its key (memcached echoes the k flag) must name
+        # the one its request was for. The key is compared as sent: base64
+        # for a key that needs it, with the b flag.
+        def check_reply_key!(tokens, key)
+          token = tokens.find { |t| t.start_with?('k') }
+          return unless token
+
+          sent = KeyRegularizer.required?(key) ? KeyRegularizer.encode(key) : key
+          return if token.bytesize == sent.bytesize + 1 && token.end_with?(sent)
+
+          raise Dalli::UnexpectedReplyKeyError,
+                "The reply for #{key.inspect} to a multi-key incr or decr was for #{token.delete_prefix('k').inspect}"
         end
 
         def bitflags_from_tokens(tokens)

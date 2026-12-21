@@ -213,6 +213,28 @@ module Dalli
           cmd << TERMINATOR
         end
 
+        # The ma requests for incr_multi and decr_multi, ended by a noop.
+        # entries are [key, delta] pairs. Each asks for its key back (k), so
+        # a reply that names its key can be checked against the request it
+        # answers. Not quiet: quiet mode would hide the new values.
+        def multi_meta_arithmetic(entries, initial:, incr:, ttl: nil, p_token: nil, l_token: nil)
+          # The same for every entry, so built once. Binary, like the buffer.
+          suffix = +''
+          if initial
+            suffix << " J#{parse_to_64_bit_int(:initial, initial)}"
+            suffix << " N#{ttl ? ttl_flag(:ttl, ttl) : 0}"
+          end
+          suffix << (incr ? ' MI' : ' MD')
+          suffix << routing_tokens(p_token: p_token, l_token: l_token) << TERMINATOR
+          suffix = suffix.b
+
+          buffer = ''.b
+          entries.each do |key, delta|
+            buffer << 'ma ' << encoded_key(key) << ' v k D' << parse_to_64_bit_int(:delta, delta).to_s << suffix
+          end
+          buffer << META_NOOP
+        end
+
         # Builds the wire-format suffix for opaque routing tokens (P and L).
         # memcached itself ignores these; they exist as hints for a proxy or
         # router sitting between the client and memcached. See protocol.txt:

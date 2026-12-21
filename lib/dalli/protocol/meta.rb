@@ -296,6 +296,33 @@ module Dalli
         decr_incr(incr, key, delta, nil, nil, options)
       end
 
+      # incr_multi and decr_multi for this server's keys: every request is
+      # written, then the replies are read, in one round trip. entries are
+      # [key, delta] pairs. Returns [{ key => value }, error] (see
+      # ResponseProcessor#arithmetic_multi). A key that needs base64 and has
+      # an initial value goes through decr_incr_with_add after the batch, as
+      # for #decr_incr.
+      def arithmetic_multi_req(incr, entries, ttl, initial, options = nil)
+        ttl = initial ? TtlSanitizer.sanitize(ttl) : nil
+        with_add = initial ? entries.select { |key, _| KeyRegularizer.required?(key) } : EMPTY_ENTRIES
+        batch = with_add.empty? ? entries : entries - with_add
+
+        values = {}
+        error = nil
+        unless batch.empty?
+          buffer = RequestFormatter.multi_meta_arithmetic(batch, initial: initial, incr: incr, ttl: ttl,
+                                                                 **routing_token_kwargs(options))
+          flushed_write(buffer)
+          buffer.clear
+          values, error = response_processor.arithmetic_multi(batch.map(&:first))
+        end
+        with_add.each { |key, delta| values[key] = decr_incr_with_add(incr, key, delta, ttl, initial, options) }
+        [values, error]
+      end
+
+      EMPTY_ENTRIES = [].freeze
+      private_constant :EMPTY_ENTRIES
+
       # rubocop:disable-next Metrics/ParameterLists
       def quiet_decr_incr_with_add(incr, key, delta, ttl, initial, add_options)
         write(RequestFormatter.meta_arithmetic(key: key, delta: delta, initial: nil, incr: incr, ttl: nil,

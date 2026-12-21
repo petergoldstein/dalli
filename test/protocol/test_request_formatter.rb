@@ -460,6 +460,44 @@ describe Dalli::Protocol::Meta::RequestFormatter do
     end
   end
 
+  describe 'multi_meta_arithmetic' do
+    let(:formatter) { Dalli::Protocol::Meta::RequestFormatter }
+
+    it 'asks for each value and key, ending with a noop' do
+      expected = <<~TXT
+        ma foo v k D1 MI\r
+        ma YmFy4oKs b v k D5 MI\r
+        mn\r
+      TXT
+      assert_equal expected, formatter.multi_meta_arithmetic([['foo', 1], ['bar€', 5]], initial: nil, incr: true)
+    end
+
+    it 'adds the initial value and TTL to every key, and decrements' do
+      expected = <<~TXT
+        ma a v k D2 J10 N300 MD\r
+        ma b v k D3 J10 N300 MD\r
+        mn\r
+      TXT
+      assert_equal expected,
+                   formatter.multi_meta_arithmetic([['a', 2], ['b', 3]], initial: 10, incr: false, ttl: 300)
+    end
+
+    it 'sends N0 for an initial value without a TTL' do
+      assert_equal "ma a v k D1 J0 N0 MI\r\nmn\r\n",
+                   formatter.multi_meta_arithmetic([['a', 1]], initial: 0, incr: true)
+    end
+
+    it 'adds routing tokens to every key' do
+      req = formatter.multi_meta_arithmetic([['a', 1], ['b', 1]], initial: nil, incr: true, p_token: 'pool')
+
+      assert_equal 2, req.scan(' Ppool').size
+    end
+
+    it 'rejects a delta out of range' do
+      assert_raises(ArgumentError) { formatter.multi_meta_arithmetic([['a', -1]], initial: nil, incr: true) }
+    end
+  end
+
   describe 'multi_meta_delete' do
     it 'returns the default' do
       expected = <<~TXT
