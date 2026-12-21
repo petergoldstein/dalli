@@ -4,6 +4,10 @@ Dalli Changelog
 Unreleased
 ==========
 
+New features:
+
+- `incr_multi` and `decr_multi` update many counters in one round trip per server. They take `{ key => amount }` and return `{ key => new value }`, with `ttl` and `default` as for `incr`. A key whose server failed after its request may have been sent, or that has no server available, is `nil`, since an increment can't be sent twice; so `nil` doesn't mean the counter is unchanged. The other keys are still updated (#1377, proposed by @byroot in #1376)
+
 5.5.1
 ==========
 
