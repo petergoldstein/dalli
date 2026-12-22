@@ -767,8 +767,8 @@ module Dalli
     # available for the key; the other keys are still updated and returned.
     # So nil doesn't mean the increment wasn't applied. A key whose server
     # failed before anything was sent to it is retried, on another server
-    # with failover. An error reply, such as for a value that isn't a number,
-    # is raised once every other key is done.
+    # with failover. A key that gets an error reply, such as for a value that
+    # isn't a number, is nil too, and the error is logged.
     #
     # Two keys that are the same key once namespaced and validated (:a and
     # 'a') raise ArgumentError, before anything is sent.
