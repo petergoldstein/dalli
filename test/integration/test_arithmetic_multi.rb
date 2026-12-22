@@ -66,7 +66,7 @@ describe 'incr_multi and decr_multi' do
       end
     end
 
-    it 'updates the other counters, then raises for a value that is not a number' do
+    it 'returns nil for a value that is not a number, and the new values of the other counters' do
       memcached_persistent do |_, port|
         dc = single_server_client(port)
         dc.flush
@@ -74,7 +74,7 @@ describe 'incr_multi and decr_multi' do
         dc.set('n1', '1', 0, raw: true)
         dc.set('n2', '1', 0, raw: true)
 
-        assert_raises(Dalli::DalliError) { dc.incr_multi({ 'n1' => 1, 'text' => 1, 'n2' => 1 }) }
+        assert_equal({ 'n1' => 2, 'text' => nil, 'n2' => 2 }, dc.incr_multi({ 'n1' => 1, 'text' => 1, 'n2' => 1 }))
         assert_equal({ 'n1' => '2', 'text' => 'abc', 'n2' => '2' }, counters(dc, %w[n1 text n2]))
         assert_equal({ 'n1' => 3 }, dc.incr_multi({ 'n1' => 1 }))
       end

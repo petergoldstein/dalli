@@ -18,8 +18,9 @@ module Dalli
 
     ##
     # amounts are { key => delta }, keys as sent and deltas validated.
-    # Returns { key => value }, with every key in amounts. An error reply, or
-    # an exceeded deadline, is raised once every other key is done.
+    # Returns { key => value }, with every key in amounts. A key that got an
+    # error reply is nil. An exceeded deadline is raised once every other key
+    # is done.
     ##
     def process(incr, amounts, ttl, initial, req_options)
       results = {}
@@ -45,7 +46,9 @@ module Dalli
         entries = server_keys.map { |key| [key, amounts[key]] }
         values, error = server.request(:arithmetic_multi_req, incr, entries, ttl, initial, req_options)
         results.merge!(values)
-        @error ||= error
+        # An error reply, such as for a value that isn't a number, only fails
+        # its own key: the other keys were applied, so their values are returned
+        Dalli.logger.warn { "#{server.name}: #{error.message}" } if error
       rescue Dalli::RetryableNetworkError => e
         # Raised only when nothing was sent: Base#request turns a failure
         # after sending into a NetworkError for this request
@@ -58,8 +61,8 @@ module Dalli
         Dalli.logger.warn { "#{server.name}: #{e.message}" }
         server_keys.each { |key| results[key] = nil }
       rescue Dalli::DalliError => e
-        # An error reply, or an exceeded deadline: raised once every other
-        # key is done
+        # An exceeded deadline, or an error reply to decr_incr_with_add (a
+        # base64 key with a default): raised once every other key is done
         server_keys.each { |key| results[key] = nil }
         @error ||= e
       end
