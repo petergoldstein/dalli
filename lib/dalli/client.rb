@@ -758,7 +758,12 @@ module Dalli
     # Applies #incr to several counters, in one round trip per server.
     # Takes { key => amount }, the amounts and default validated as for
     # #incr, and returns { key => new value } under the keys as given. As
-    # with #incr, the ttl only applies to a counter created from default.
+    # with #incr, a missing counter is set to default, without adding the
+    # amount, and the ttl only applies to a counter created that way.
+    #
+    # The default is one value for every key, or a Hash of { key => default }
+    # using the same keys; a key it leaves out has no default. Passing the
+    # amounts themselves counts a missing counter from zero.
     #
     # A counter's value is nil when it's missing and no default was given,
     # and false when memcached replies NS or EX, as #incr returns. An
@@ -777,8 +782,9 @@ module Dalli
     #   new values couldn't be read
     #
     # Example:
-    #   client.incr_multi({ 'views:1' => 1, 'views:2' => 3 }, 300, 0)
-    #   # => { 'views:1' => 1, 'views:2' => 3 }
+    #   amounts = { 'views:1' => 1, 'views:2' => 3 }
+    #   client.incr_multi(amounts, 300, amounts) # => { 'views:1' => 1, 'views:2' => 3 }
+    #   client.incr_multi(amounts)               # => { 'views:1' => 2, 'views:2' => 6 }
     def incr_multi(hash, ttl = nil, default = nil, req_options = nil)
       arithmetic_multi(true, hash, ttl, default, req_options)
     end
@@ -1299,32 +1305,45 @@ module Dalli
     def arithmetic_multi(incr, hash, ttl, default, req_options)
       return {} if hash.empty?
 
-      default = validate_uint64!(:default, default)
       validate_routing_tokens!(req_options)
       ttl = ttl_or_default(ttl)
-      amounts, wire_keys = arithmetic_amounts(hash)
+      entries, wire_keys = arithmetic_entries(hash, default)
 
       operation = incr ? 'incr_multi' : 'decr_multi'
       results = Instrumentation.trace(operation, multi_trace_attrs(operation, hash.size, hash.keys)) do
-        PipelinedArithmetic.new(ring).process(incr, amounts, ttl, default, req_options)
+        PipelinedArithmetic.new(ring).process(incr, entries, ttl, req_options)
       end
       wire_keys.transform_values { |wire_key| results[wire_key] }
     end
 
-    # Returns { key as sent => amount } and { caller's key => key as sent }
-    def arithmetic_amounts(hash)
-      amounts = {}
+    # Returns { key as sent => [key as sent, amount, default] } and
+    # { caller's key => key as sent }
+    def arithmetic_entries(hash, default)
+      per_key = default.is_a?(Hash)
+      validate_default_keys!(hash, default) if per_key
+      default = validate_uint64!(:default, default) unless per_key
+      entries = {}
       wire_keys = {}
       hash.each do |key, amt|
         raise ArgumentError, "amt must be an Integer between 0 and #{MAX_UINT64}, got nil" if amt.nil?
 
         wire_key = @key_manager.validate_key(key.to_s)
-        raise ArgumentError, "#{key.inspect} is the same key as another key in the call" if amounts.key?(wire_key)
+        raise ArgumentError, "#{key.inspect} is the same key as another key in the call" if entries.key?(wire_key)
 
-        amounts[wire_key] = validate_uint64!(:amt, amt)
+        initial = per_key ? validate_uint64!(:default, default[key]) : default
+        entries[wire_key] = [wire_key, validate_uint64!(:amt, amt), initial]
         wire_keys[key] = wire_key
       end
-      [amounts, wire_keys]
+      [entries, wire_keys]
+    end
+
+    # Catches defaults given under a String where the amounts use a Symbol,
+    # which would otherwise be ignored
+    def validate_default_keys!(hash, defaults)
+      return if defaults.equal?(hash)
+
+      unknown = defaults.keys.find { |key| !hash.key?(key) }
+      raise ArgumentError, "default has #{unknown.inspect}, which isn't one of the keys to update" unless unknown.nil?
     end
   end
 end

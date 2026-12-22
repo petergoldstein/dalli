@@ -60,6 +60,101 @@ describe 'incr_multi and decr_multi' do
       end
     end
 
+    it 'takes a default for each key, so the amounts count missing counters from zero' do
+      memcached_persistent do |_, port|
+        dc = single_server_client(port, namespace: 'ns')
+        dc.flush
+        dc.set('exist', '1', 0, raw: true)
+        amounts = { 'exist' => 1, missing: 3, 'with space' => 5 }
+
+        assert_equal({ 'exist' => 2, missing: 3, 'with space' => 5 }, dc.incr_multi(amounts, 300, amounts))
+        assert_equal({ 'exist' => 3, missing: 6, 'with space' => 10 }, dc.incr_multi(amounts, 300, amounts))
+        assert_equal({ 'a' => 7, 'b' => nil }, dc.incr_multi({ 'a' => 1, 'b' => 1 }, 0, { 'a' => 7 }))
+      end
+    end
+
+    it 'raises ArgumentError before sending anything for a bad per-key default' do
+      memcached_persistent do |_, port|
+        dc = single_server_client(port)
+        dc.flush
+        dc.set('a', '1', 0, raw: true)
+
+        [{ 'a' => -1 }, { a: 1 }].each do |defaults|
+          assert_raises(ArgumentError) { dc.incr_multi({ 'a' => 1 }, 0, defaults) }
+        end
+        assert_equal '1', dc.get('a', raw: true)
+      end
+    end
+
+    it 'keeps the other values when a base64 key with a default gets an error reply' do
+      memcached_persistent do |_, port|
+        dc = single_server_client(port)
+        dc.flush
+        dc.set('n', '1', 0, raw: true)
+        dc.set('bad key', 'abc', 0, raw: true)
+
+        results = with_nil_logger { dc.incr_multi({ 'n' => 1, 'bad key' => 1, 'new key' => 1 }, 0, 5) }
+
+        assert_equal({ 'n' => 2, 'bad key' => nil, 'new key' => 5 }, results)
+        assert_equal 'abc', dc.get('bad key', raw: true)
+      end
+    end
+
+    it 'keeps the other values when adding a base64 key gets an error reply' do
+      memcached_persistent do |_, port|
+        dc = single_server_client(port)
+        dc.flush
+        server = dc.send(:ring).servers.first
+        processor = server.send(:response_processor)
+        original = processor.method(:meta_set_with_cas)
+        failing = lambda do
+          original.call
+          raise Dalli::ServerError, 'SERVER_ERROR out of memory storing object'
+        end
+
+        results = processor.stub(:meta_set_with_cas, failing) do
+          with_nil_logger { dc.incr_multi({ 'n' => 1, 'new key' => 1 }, 0, 5) }
+        end
+
+        assert_equal({ 'n' => 5, 'new key' => nil }, results)
+        assert_equal({ 'n' => 6 }, dc.incr_multi({ 'n' => 1 }))
+      end
+    end
+
+    it 'increments a base64 key that another client creates first' do
+      memcached_persistent do |direct, port|
+        dc = single_server_client(port)
+        dc.flush
+        server = dc.send(:ring).servers.first
+        original = server.method(:add_counter)
+        racing = lambda do |key, *args|
+          direct.add(key, '10', 0, raw: true)
+          original.call(key, *args)
+        end
+
+        server.stub(:add_counter, racing) do
+          assert_equal({ 'new key' => 11, 'n' => 5 }, dc.incr_multi({ 'new key' => 1, 'n' => 1 }, 0, 5))
+        end
+      end
+    end
+
+    # memcached 1.6.45 and earlier name an item that auto-create made for a
+    # base64 key by its raw bytes, which here would add lines to the replies
+    it 'reads the replies for an auto-created key whose raw bytes contain CRLF' do
+      memcached_persistent do |_, port|
+        dc = single_server_client(port)
+        dc.flush
+        key = "k\r\nVA 1 O1\r\n9"
+        TCPSocket.open('127.0.0.1', port) do |sock|
+          sock.write("ma #{[key].pack('m0')} b v J1 N0\r\n")
+          sock.gets
+          sock.gets
+        end
+
+        assert_equal({ key => 2, 'missing' => nil }, dc.incr_multi({ key => 1, 'missing' => 1 }))
+      end
+    end
+
     it 'returns an empty Hash for no keys' do
       memcached_persistent do |_, port|
         assert_empty single_server_client(port).incr_multi({})

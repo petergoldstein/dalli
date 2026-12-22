@@ -372,76 +372,52 @@ describe Dalli::Protocol::Meta::ResponseProcessor do
 
   describe '#arithmetic_multi' do
     it 'reads each reply under the key it was for' do
-      expect_read_line('VA 1 ka')
+      expect_read_line('VA 1 O0')
       expect_read_line('7')
-      expect_read_line('NF kb')
-      expect_read_line('NS kc')
+      expect_read_line('NF O1')
+      expect_read_line('NS O2')
       expect_read_line('MN')
 
-      assert_equal [{ 'a' => 7, 'b' => nil, 'c' => false }, nil], processor.arithmetic_multi(%w[a b c])
+      assert_equal [{ 'a' => 7, 'b' => nil, 'c' => false }, {}], processor.arithmetic_multi(%w[a b c])
       io_source.verify
     end
 
-    it 'checks a base64 key as sent' do
-      expect_read_line("VA 1 k#{Dalli::Protocol::Meta::KeyRegularizer.encode('a b')} b")
-      expect_read_line('3')
-      expect_read_line('MN')
-
-      assert_equal [{ 'a b' => 3 }, nil], processor.arithmetic_multi(['a b'])
-      io_source.verify
-    end
-
-    it 'accepts a reply without its key, by position' do
+    it 'accepts a reply without its opaque token, by position' do
       expect_read_line('VA 1')
       expect_read_line('4')
       expect_read_line('MN')
 
-      assert_equal [{ 'a' => 4 }, nil], processor.arithmetic_multi(['a'])
+      assert_equal [{ 'a' => 4 }, {}], processor.arithmetic_multi(['a'])
       io_source.verify
     end
 
-    it 'returns the first error reply, with nil for its key, after reading the rest' do
+    it 'returns error replies by key, with nil values, and reads the rest' do
       expect_read_line('CLIENT_ERROR cannot increment or decrement non-numeric value')
-      expect_read_line('VA 1 kb')
+      expect_read_line('VA 1 O1')
       expect_read_line('2')
+      expect_read_line('SERVER_ERROR out of memory')
       expect_read_line('MN')
 
-      values, error = processor.arithmetic_multi(%w[a b])
+      values, errors = processor.arithmetic_multi(%w[a b c])
 
-      assert_equal({ 'a' => nil, 'b' => 2 }, values)
-      assert_instance_of Dalli::DalliError, error
+      assert_equal({ 'a' => nil, 'b' => 2, 'c' => nil }, values)
+      assert_equal %w[a c], errors.keys
+      assert_instance_of Dalli::ServerError, errors['c']
       io_source.verify
     end
 
-    it 'raises for a reply that names another key' do
-      expect_read_line('VA 1 kother')
+    {
+      'a reply to another request' => ['VA 1 O1'],
+      'a token that only starts with the one sent' => ['NF O01'],
+      'a line that is neither a reply nor an error' => ['HD O0'],
+      'replies that end early' => ['MN'],
+      'a reply after the last key' => ['NF O0', 'NF O1']
+    }.each do |label, lines|
+      it "raises for #{label}" do
+        lines.each { |line| expect_read_line(line) }
 
-      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
-    end
-
-    it 'raises for a key that only starts with the one requested' do
-      expect_read_line('NF kab')
-
-      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['b']) }
-    end
-
-    it 'raises for a line that is neither a reply nor an error' do
-      expect_read_line('HD ka')
-
-      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
-    end
-
-    it 'raises when the replies end early' do
-      expect_read_line('MN')
-
-      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
-    end
-
-    it 'raises for a reply after the last key' do
-      expect_read_line('NF ka')
-      expect_read_line('NF kb')
-
-      assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
+        assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
+      end
     end
   end
 

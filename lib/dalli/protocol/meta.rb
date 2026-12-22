@@ -298,30 +298,56 @@ module Dalli
 
       # incr_multi and decr_multi for this server's keys: every request is
       # written, then the replies are read, in one round trip. entries are
-      # [key, delta] pairs. Returns [{ key => value }, error] (see
-      # ResponseProcessor#arithmetic_multi). A key that needs base64 and has
-      # an initial value goes through decr_incr_with_add after the batch, as
-      # for #decr_incr.
-      def arithmetic_multi_req(incr, entries, ttl, initial, options = nil)
-        ttl = initial ? TtlSanitizer.sanitize(ttl) : nil
-        with_add = initial ? entries.select { |key, _| KeyRegularizer.required?(key) } : EMPTY_ENTRIES
-        batch = with_add.empty? ? entries : entries - with_add
+      # [key, delta, initial] triples. Returns [{ key => value },
+      # { key => error }] (see ResponseProcessor#arithmetic_multi).
+      #
+      # A key that needs base64 is sent without its initial value, and added
+      # if it's missing, for the reason given in #decr_incr. As in
+      # #decr_incr_with_add, an add that loses a race is followed by another
+      # incr, and the add is tried at most twice.
+      def arithmetic_multi_req(incr, entries, ttl, options = nil)
+        ttl = TtlSanitizer.sanitize(ttl)
+        with_add, others = entries.partition { |key, _, initial| initial && KeyRegularizer.required?(key) }
+        return arithmetic_batch(incr, entries, ttl, options) if with_add.empty?
 
-        values = {}
-        error = nil
-        unless batch.empty?
-          buffer = RequestFormatter.multi_meta_arithmetic(batch, initial: initial, incr: incr, ttl: ttl,
-                                                                 **routing_token_kwargs(options))
-          flushed_write(buffer)
-          buffer.clear
-          values, error = response_processor.arithmetic_multi(batch.map(&:first))
+        without_initial = with_add.map { |key, delta| [key, delta] }
+        values, errors = arithmetic_batch(incr, others + without_initial, ttl, options)
+        2.times do
+          with_add = with_add.select { |key,| values[key].nil? && !errors.key?(key) }
+          lost_race = with_add.reject { |key, _, initial| add_counter(key, initial, ttl, options, values, errors) }
+          break if lost_race.empty?
+
+          with_add = lost_race
+          retried, retry_errors = arithmetic_batch(incr, lost_race.map { |key, delta| [key, delta] }, ttl, options)
+          values.merge!(retried)
+          errors.merge!(retry_errors)
         end
-        with_add.each { |key, delta| values[key] = decr_incr_with_add(incr, key, delta, ttl, initial, options) }
-        [values, error]
+        [values, errors]
       end
 
-      EMPTY_ENTRIES = [].freeze
-      private_constant :EMPTY_ENTRIES
+      def arithmetic_batch(incr, entries, ttl, options)
+        buffer = RequestFormatter.multi_meta_arithmetic(entries, incr: incr, ttl: ttl,
+                                                                 **routing_token_kwargs(options))
+        flushed_write(buffer)
+        buffer.clear
+        response_processor.arithmetic_multi(entries.map(&:first))
+      end
+
+      # Adds a counter and records its value. Returns false if another client
+      # created it first. A SERVER_ERROR reply, such as for a full cache, only
+      # fails this key.
+      # rubocop:disable-next Metrics/ParameterLists
+      def add_counter(key, initial, ttl, options, values, errors)
+        add_options = (options || {}).merge(raw: true) # counters are stored raw
+        write_storage_req(:add, key, initial.to_s, ttl, nil, add_options, quiet: false)
+        return false unless response_processor.meta_set_with_cas
+
+        values[key] = initial
+        true
+      rescue Dalli::ServerError => e
+        errors[key] = e
+        true
+      end
 
       # rubocop:disable-next Metrics/ParameterLists
       def quiet_decr_incr_with_add(incr, key, delta, ttl, initial, add_options)
