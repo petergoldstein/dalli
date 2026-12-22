@@ -4,6 +4,10 @@ Dalli Changelog
 Unreleased
 ==========
 
+Bug fixes:
+
+- `Client#fetch` without a block now returns `nil` on a cache miss when `cache_nils: true`, as documented.
+
 5.5.1
 ==========
 

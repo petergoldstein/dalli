@@ -232,6 +232,18 @@ describe 'operations' do
       end
 
       describe 'fetch' do
+        it 'returns nil on a miss without a block when caching nils' do
+          memcached_persistent(p, 21_345, '', cache_nils: true) do |dc|
+            dc.flush
+
+            assert_nil dc.fetch('fetch_key')
+
+            dc.set('fetch_key', false)
+
+            assert_same false, dc.fetch('fetch_key')
+          end
+        end
+
         it 'fetches pre-existing values' do
           memcached_persistent(p) do |dc|
             dc.flush
