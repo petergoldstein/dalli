@@ -353,6 +353,7 @@ module Dalli
       req_options = req_options.nil? ? CACHE_NILS : req_options.merge(CACHE_NILS) if cache_nils
       ttl = ttl_or_default(ttl)
       val = get(key, req_options)
+      return nil if !block_given? && ::Dalli::NOT_FOUND.equal?(val)
       return val unless block_given? && not_found?(val)
 
       new_val = yield

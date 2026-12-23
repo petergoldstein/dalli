@@ -8,6 +8,10 @@ New features:
 
 - `incr_multi` and `decr_multi` update many counters in one round trip per server. They take `{ key => amount }` and return `{ key => new value }`, with `ttl` and `default` as for `incr`. `default` can also be a Hash of `{ key => default }`: `incr_multi(amounts, ttl, amounts)` counts missing counters from zero. A key whose server failed after its request may have been sent, or that has no server available, is `nil`, since an increment can't be sent twice, and so is a key that got an error reply, such as for a value that isn't a number; so `nil` doesn't mean the counter is unchanged. The other keys are still updated (#1377 and #1378, proposed by @byroot in #1376)
 
+Bug fixes:
+
+- `Client#fetch` without a block now returns `nil` on a cache miss when `cache_nils: true`, as documented. It returned the internal `Dalli::NOT_FOUND` object (#1379, @Abitamim)
+
 5.5.1
 ==========
 
