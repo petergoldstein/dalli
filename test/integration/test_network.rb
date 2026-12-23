@@ -1184,6 +1184,21 @@ describe 'Network' do
           end
         end
 
+        it 'returns nil from incr_multi instead of applying it twice' do
+          memcached_persistent do |direct, port|
+            keys = Array.new(3) { |i| "incr-multi-#{i}-#{SecureRandom.hex(4)}" }
+            keys.each { |key| direct.set(key, '10', 0, raw: true) }
+
+            with_lost_reply(port, lose: command_named('ma'), delay: delay) do |dc, proxy|
+              assert_equal(keys.to_h { |key| [key, nil] }, dc.incr_multi(keys.to_h { |key| [key, 1] }))
+              # The proxy forwards nothing after the request whose reply it loses
+              assert_equal 1, proxy.count('ma')
+            end
+
+            assert_equal(%w[11 10 10], keys.map { |key| direct.get(key, raw: true) })
+          end
+        end
+
         it 'retries get and returns the value' do
           memcached_persistent do |direct, port|
             key = "get-#{SecureRandom.hex(4)}"
