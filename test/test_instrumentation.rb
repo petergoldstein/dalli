@@ -388,6 +388,22 @@ describe Dalli::Instrumentation do
           assert_includes text, 'dm2'
         end
       end
+
+      it 'includes keys for incr_multi with :include' do
+        memcached_persistent(:meta, 21_345, '', otel_db_statement: :include) do |dc|
+          @mock_tracer.spans.clear
+
+          dc.incr_multi({ 'im1' => 1, 'im2' => 2 }, 0, 0)
+
+          span = @mock_tracer.spans.last
+          text = span.attributes['db.query.text']
+
+          assert_equal 2, span.attributes['db.memcached.key_count']
+          assert_includes text, 'incr_multi'
+          assert_includes text, 'im1'
+          assert_includes text, 'im2'
+        end
+      end
     end
 
     describe 'peer.service attribute' do

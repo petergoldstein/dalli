@@ -22,6 +22,8 @@ module Dalli
         VA = 'VA'
         VERSION = 'VERSION'
         SERVER_ERROR = 'SERVER_ERROR'
+        CLIENT_ERROR = 'CLIENT_ERROR'
+        ERROR = 'ERROR'
 
         VA_PREFIX = 'VA '
         # memcached can't store an item larger than 1 GiB (its -I maximum)
@@ -173,6 +175,46 @@ module Dalli
           return nil if tokens.first == NF
 
           read_line.to_i
+        end
+
+        # Reads the replies to multi_meta_arithmetic's requests, in the order
+        # sent, then its noop's MN. keys are the keys as sent. Returns
+        # [{ key => value }, { key => error }]: values as #decr_incr returns
+        # them, and the error replies (a CLIENT_ERROR for a value that isn't a
+        # number), whose keys have a nil value. An error reply has no opaque
+        # token, so it's matched by position. A reply with another request's
+        # token, an MN that comes early, or any other line raises
+        # Dalli::UnexpectedReplyKeyError, since the replies after it can't be
+        # trusted.
+        def arithmetic_multi(keys)
+          values = {}
+          errors = {}
+          keys.each_with_index do |key, index|
+            tokens = next_line_to_tokens
+            case tokens.first
+            when VA, NF, NS, EX
+              check_opaque!(tokens, index, key)
+              values[key] = arithmetic_value(tokens.first)
+            when CLIENT_ERROR, SERVER_ERROR, ERROR
+              errors[key] = unexpected_error(tokens)
+              values[key] = nil
+            else
+              raise Dalli::UnexpectedReplyKeyError,
+                    "Expected the reply for #{key.inspect} to a multi-key incr or decr, got #{tokens.first.inspect}"
+            end
+          end
+          tokens = next_line_to_tokens
+          return [values, errors] if tokens.first == MN
+
+          raise Dalli::UnexpectedReplyKeyError, "Extra reply to a multi-key incr or decr: #{tokens.first.inspect}"
+        end
+
+        def arithmetic_value(code)
+          case code
+          when VA then read_line.to_i
+          when NF then nil
+          else false
+          end
         end
 
         def stats
@@ -407,9 +449,22 @@ module Dalli
         end
 
         def raise_unexpected!(tokens)
-          raise Dalli::ServerError, tokens.join(' ').to_s if tokens.first == SERVER_ERROR
+          raise unexpected_error(tokens)
+        end
 
-          raise Dalli::DalliError, "Response error: #{tokens.first}"
+        def unexpected_error(tokens)
+          return Dalli::ServerError.new(tokens.join(' ')) if tokens.first == SERVER_ERROR
+
+          Dalli::DalliError.new("Response error: #{tokens.first}")
+        end
+
+        # A reply that repeats an opaque token must repeat its request's
+        def check_opaque!(tokens, index, key)
+          token = tokens.find { |t| t.start_with?('O') }
+          return if token.nil? || token == "O#{index}"
+
+          raise Dalli::UnexpectedReplyKeyError,
+                "The reply for #{key.inspect} to a multi-key incr or decr was for another request"
         end
 
         def bitflags_from_tokens(tokens)

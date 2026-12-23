@@ -370,6 +370,57 @@ describe Dalli::Protocol::Meta::ResponseProcessor do
     end
   end
 
+  describe '#arithmetic_multi' do
+    it 'reads each reply under the key it was for' do
+      expect_read_line('VA 1 O0')
+      expect_read_line('7')
+      expect_read_line('NF O1')
+      expect_read_line('NS O2')
+      expect_read_line('MN')
+
+      assert_equal [{ 'a' => 7, 'b' => nil, 'c' => false }, {}], processor.arithmetic_multi(%w[a b c])
+      io_source.verify
+    end
+
+    it 'accepts a reply without its opaque token, by position' do
+      expect_read_line('VA 1')
+      expect_read_line('4')
+      expect_read_line('MN')
+
+      assert_equal [{ 'a' => 4 }, {}], processor.arithmetic_multi(['a'])
+      io_source.verify
+    end
+
+    it 'returns error replies by key, with nil values, and reads the rest' do
+      expect_read_line('CLIENT_ERROR cannot increment or decrement non-numeric value')
+      expect_read_line('VA 1 O1')
+      expect_read_line('2')
+      expect_read_line('SERVER_ERROR out of memory')
+      expect_read_line('MN')
+
+      values, errors = processor.arithmetic_multi(%w[a b c])
+
+      assert_equal({ 'a' => nil, 'b' => 2, 'c' => nil }, values)
+      assert_equal %w[a c], errors.keys
+      assert_instance_of Dalli::ServerError, errors['c']
+      io_source.verify
+    end
+
+    {
+      'a reply to another request' => ['VA 1 O1'],
+      'a token that only starts with the one sent' => ['NF O01'],
+      'a line that is neither a reply nor an error' => ['HD O0'],
+      'replies that end early' => ['MN'],
+      'a reply after the last key' => ['NF O0', 'NF O1']
+    }.each do |label, lines|
+      it "raises for #{label}" do
+        lines.each { |line| expect_read_line(line) }
+
+        assert_raises(Dalli::UnexpectedReplyKeyError) { processor.arithmetic_multi(['a']) }
+      end
+    end
+  end
+
   describe '#stats' do
     it 'parses stat key-value pairs' do
       expect_read_line('STAT pid 12345')
