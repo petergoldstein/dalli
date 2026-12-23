@@ -348,13 +348,14 @@ module Dalli
     #
     # If a value is not found (or if the found value is nil and :cache_nils is false)
     # and a block is given, the block will be invoked and its return value
-    # written to the cache and returned.
+    # written to the cache and returned. :cache_nils can be set on the client, or
+    # in req_options for one call.
     def fetch(key, ttl = nil, req_options = nil)
       req_options = req_options.nil? ? CACHE_NILS : req_options.merge(CACHE_NILS) if cache_nils
       ttl = ttl_or_default(ttl)
       val = get(key, req_options)
-      return nil if !block_given? && ::Dalli::NOT_FOUND.equal?(val)
-      return val unless block_given? && not_found?(val)
+      return val unless not_found?(val, req_options)
+      return nil unless block_given?
 
       new_val = yield
       add(key, new_val, ttl, req_options)
@@ -871,8 +872,10 @@ module Dalli
     CACHE_NILS = { cache_nils: true }.freeze
     EMPTY_ATTRIBUTES = {}.freeze
 
-    def not_found?(val)
-      cache_nils ? val == ::Dalli::NOT_FOUND : val.nil?
+    # Whether #get with these req_options returned val for a miss. #fetch adds
+    # the client's cache_nils to them, so they decide whether nil is a hit.
+    def not_found?(val, req_options)
+      req_options.is_a?(Hash) && req_options[:cache_nils] ? ::Dalli::NOT_FOUND.equal?(val) : val.nil?
     end
 
     def cache_nils

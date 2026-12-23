@@ -244,6 +244,23 @@ describe 'operations' do
           end
         end
 
+        it 'takes cache_nils for one call, on a client without it' do
+          memcached_persistent(p) do |dc|
+            dc.flush
+            options = { cache_nils: true }
+
+            assert_nil dc.fetch('fetch_key', nil, options)
+            assert_equal 'new', dc.fetch('fetch_key', nil, options) { 'new' }
+            assert_equal 'new', dc.get('fetch_key')
+
+            dc.delete('fetch_key')
+
+            assert_nil(dc.fetch('fetch_key', nil, options) { nil })
+            assert_nil(dc.fetch('fetch_key', nil, options) { flunk 'a stored nil is a hit' })
+            assert_equal 'NEW', dc.fetch('fetch_key') { 'new'.upcase }
+          end
+        end
+
         it 'fetches pre-existing values' do
           memcached_persistent(p) do |dc|
             dc.flush
