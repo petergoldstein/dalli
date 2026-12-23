@@ -11,6 +11,7 @@ New features:
 Bug fixes:
 
 - `Client#fetch` without a block now returns `nil` on a cache miss when `cache_nils: true`, as documented. It returned the internal `Dalli::NOT_FOUND` object (#1379, @Abitamim)
+- `Client#fetch` now honors `cache_nils: true` passed for one call on a client without the option. With a block, a miss returned the internal `Dalli::NOT_FOUND` object without running the block, and a stored `nil` ran the block instead of counting as a hit (#1381)
 
 5.5.1
 ==========
