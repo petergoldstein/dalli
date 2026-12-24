@@ -92,6 +92,7 @@ module Dalli
       #   - :recache_ttl [Integer] wins recache race if remaining TTL is below this (R flag)
       #   - :return_hit_status [Boolean] return whether item was previously accessed (h flag)
       #   - :return_last_access [Boolean] return seconds since last access (l flag)
+      #   - :return_placeholder [Boolean] return whether another client is filling a missing key
       #   - :skip_lru_bump [Boolean] don't bump LRU or update access stats (u flag)
       #   - :cache_nils [Boolean] whether to cache nil values
       # @return [Hash] containing:
@@ -102,6 +103,7 @@ module Dalli
       #   - :lost_recache - true if another client is recaching (Z flag)
       #   - :hit_before - true/false if previously accessed (only if return_hit_status: true)
       #   - :last_access - seconds since last access (only if return_last_access: true)
+      #   - :placeholder - true if the item is an empty stub (only if return_placeholder: true)
       def meta_get(key, options = {})
         # vivify_ttl is how long the stub lives, so like any TTL it must be
         # sanitized: memcached reads a value over 30 days as a Unix timestamp.
@@ -121,7 +123,8 @@ module Dalli
         response_processor.meta_get_with_metadata(
           cache_nils: cache_nils?(options), return_hit_status: options[:return_hit_status],
           return_last_access: options[:return_last_access],
-          return_ttl_remaining: options[:return_ttl_remaining], raw: raw_request?(options)
+          return_ttl_remaining: options[:return_ttl_remaining],
+          return_placeholder: options[:return_placeholder], raw: raw_request?(options)
         )
       end
 

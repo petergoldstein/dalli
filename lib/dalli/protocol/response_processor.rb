@@ -104,16 +104,19 @@ module Dalli
         # - :lost_recache - true if another client is already recaching (Z flag)
         # - :hit_before - true/false if item was previously accessed (h flag, if requested)
         # - :last_access - seconds since last access (l flag, if requested)
+        # - :placeholder - true if the item is the empty stub left by the N flag
+        #   while another client fills the key (if requested)
         #
         # Used by meta_get for comprehensive metadata retrieval.
         # Supports thundering herd protection (N/R flags) and metadata flags (h/l/u).
         def meta_get_with_metadata(cache_nils: false, return_hit_status: false, return_last_access: false,
-                                   return_ttl_remaining: false, raw: false)
+                                   return_ttl_remaining: false, return_placeholder: false, raw: false)
           tokens = error_on_unexpected!(T_VA_EN_HD)
           result = build_metadata_result(tokens)
           result[:hit_before] = hit_status_from_tokens(tokens) if return_hit_status
           result[:last_access] = last_access_from_tokens(tokens) if return_last_access
           result[:ttl_remaining] = ttl_remaining_from_tokens(tokens) if return_ttl_remaining
+          result[:placeholder] = placeholder_from_tokens?(tokens, result[:lost_recache]) if return_placeholder
           result[:value] = parse_value_from_tokens(tokens, cache_nils, raw)
           result
         end
@@ -129,6 +132,12 @@ module Dalli
             # inferred from value or cas alone.
             miss: tokens.first == EN
           }
+        end
+
+        # The stub has no data and no bitflags. Checked here because once a value
+        # is deserialized, a cached empty string looks the same.
+        def placeholder_from_tokens?(tokens, lost_recache)
+          lost_recache && tokens.first == VA && tokens[1] == '0' && bitflags_from_tokens(tokens).zero?
         end
 
         def parse_value_from_tokens(tokens, cache_nils, raw = false) # rubocop:disable Style/OptionalBooleanParameter
