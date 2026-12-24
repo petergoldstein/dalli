@@ -379,6 +379,7 @@ module Dalli
     # @param lock_ttl [Integer] how long the lock/stub lives (default: 30 seconds)
     #   This is the maximum time other clients will return stale data while
     #   waiting for regeneration. Should be longer than your expected regeneration time.
+    #   Can't be nil: without a lock, a miss would never run the block.
     # @param recache_threshold [Integer, nil] if set, win the recache race when the
     #   item's remaining TTL is below this threshold. Useful for proactive recaching.
     # @param req_options [Hash] options passed to set operations (e.g., raw: true)
@@ -402,6 +403,8 @@ module Dalli
       # ttl is only used once the block has run; checked now so a bad one
       # raises before the lock is taken
       ttl_or_default(ttl)
+      raise ArgumentError, 'lock_ttl must be an Integer, got nil' if lock_ttl.nil?
+
       validate_ttl!(:lock_ttl, lock_ttl)
       validate_integer!(:recache_threshold, recache_threshold)
       validate_routing_tokens!(req_options)
