@@ -4,6 +4,10 @@ Dalli Changelog
 Unreleased
 ==========
 
+Bug fixes:
+
+- `Client#cas` now honors `cache_nils: true` passed for one call on a client without the option, as `fetch` does. A stored `nil` was treated as a miss, so the block didn't run and nothing was updated (#1383)
+
 5.6.0
 ==========
 
