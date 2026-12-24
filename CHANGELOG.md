@@ -4,6 +4,10 @@ Dalli Changelog
 Unreleased
 ==========
 
+Bug fixes:
+
+- `Client#fetch_with_lock` now raises `ArgumentError` for `lock_ttl: nil`. No lock was taken, so a miss returned `nil` without running the block and nothing was ever cached (#1384)
+
 5.6.0
 ==========
 

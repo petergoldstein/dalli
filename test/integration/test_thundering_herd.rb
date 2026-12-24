@@ -413,6 +413,17 @@ describe 'thundering herd protection' do
     end
 
     describe 'fetch_with_lock' do
+      it 'raises ArgumentError before sending anything for a nil lock_ttl' do
+        memcached_persistent(:meta) do |dc|
+          dc.flush
+
+          assert_raises(ArgumentError) do
+            dc.fetch_with_lock('new_key', ttl: 300, lock_ttl: nil) { flunk 'block called' }
+          end
+          assert dc.get_with_metadata('new_key')[:miss]
+        end
+      end
+
       it 'regenerates value on cache miss' do
         memcached_persistent(:meta) do |dc|
           dc.flush
