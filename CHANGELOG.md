@@ -6,7 +6,7 @@ Unreleased
 
 Behavior changes:
 
-- `Client#fetch_with_lock` now returns `nil` while another client is filling a missing key. It returned `""`, which looked like a cached empty string. The new `fallback:` argument sets what to return instead (#1385)
+- `Client#fetch_with_lock` now returns `nil` while another client is filling a missing key. It returned `""`, which looked like a cached empty string. The new `fallback:` argument sets what to return instead (#1386, #1385)
 
 Bug fixes:
 
