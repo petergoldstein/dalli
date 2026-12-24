@@ -374,6 +374,21 @@ describe 'CAS behavior' do
           end
         end
 
+        it 'takes cache_nils for one call, on a client without it' do
+          memcached_persistent(p) do |dc|
+            dc.flush
+            options = { cache_nils: true }
+
+            assert_nil(dc.cas('cas_key', nil, options) { flunk 'block called on a miss' })
+            assert_nil dc.get('cas_key')
+
+            dc.set('cas_key', nil)
+
+            assert op_cas_succeeds(dc.cas('cas_key', nil, options) { |value| [value, 'mutated'] })
+            assert_equal [nil, 'mutated'], dc.get('cas_key')
+          end
+        end
+
         it 'does not call the block on a miss when cache_nils is true' do
           memcached_persistent(p, 21_345, '', { cache_nils: true }) do |dc|
             dc.flush
