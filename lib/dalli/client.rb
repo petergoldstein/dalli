@@ -44,7 +44,7 @@ module Dalli
     # - :serializer - defaults to Marshal
     # - :compressor - defaults to Dalli::Compressor, a Zlib-based implementation
     # - :cache_nils - defaults to false, if true Dalli will not treat cached nil values as 'not found' for
-    #                 #fetch operations.
+    #                 #fetch and #cas operations.
     # - :raw        - If set, disables serialization and compression entirely at the client level.
     #                 Only String values are supported. This is useful when the caller handles its own
     #                 serialization (e.g., Rails' ActiveSupport::Cache). The per-request :raw option
@@ -93,7 +93,9 @@ module Dalli
 
     ##
     # Get the value associated with the key.
-    # If a value is not found, then +nil+ is returned.
+    # If a value is not found, then +nil+ is returned, or Dalli::NOT_FOUND with
+    # cache_nils: true in req_options, which tells a miss from a stored nil. The
+    # client's :cache_nils option doesn't change what a miss returns.
     def get(key, req_options = nil)
       validate_routing_tokens!(req_options)
       perform(:get, key, req_options)
@@ -102,7 +104,8 @@ module Dalli
     ##
     # Gat (get and touch) fetch an item and simultaneously update its expiration time.
     #
-    # If a value is not found, then +nil+ is returned.
+    # If a value is not found, then +nil+ is returned, or Dalli::NOT_FOUND with
+    # cache_nils: true in req_options, as for #get.
     def gat(key, ttl = nil, req_options = nil)
       validate_routing_tokens!(req_options)
       perform(:gat, key, ttl_or_default(ttl), req_options)
@@ -144,7 +147,8 @@ module Dalli
     #     TTL is below this
     #
     # @return [Hash] containing:
-    #   - :value - the cached value (or nil on miss)
+    #   - :value - the cached value (or nil on miss; Dalli::NOT_FOUND on miss with
+    #     cache_nils: true in options)
     #   - :cas - the CAS value
     #   - :miss - true when the key does not exist.  Always present.  Prefer it
     #     over a nil :value, which cannot distinguish a miss from a stored nil
@@ -426,7 +430,8 @@ module Dalli
     #
     # Returns:
     # - nil if the key did not exist (or held nil and :cache_nils is false);
-    #   the block is not called.
+    #   the block is not called. :cache_nils can be set on the client, or in
+    #   req_options for one call.
     # - false if the value was changed by someone else.
     # - the new CAS value (a positive Integer) if the value was successfully updated.
     def cas(key, ttl = nil, req_options = nil, &)
@@ -1128,7 +1133,7 @@ module Dalli
       validate_routing_tokens!(req_options)
       ttl = ttl_or_default(ttl)
       (value, cas) = perform(:cas, key, req_options)
-      return if !always_set && cas_miss?(value, cas)
+      return if !always_set && cas_miss?(value, cas, req_options)
 
       newvalue = yield(value)
       # A CAS of 0 means the key was missing. A set with CAS 0 is unconditional,
@@ -1141,8 +1146,10 @@ module Dalli
     # The CAS lookup returns [nil, 0] on a miss rather than NOT_FOUND, and a
     # stored item always has a non-zero CAS. So under cache_nils a zero CAS
     # marks the miss, and a stored nil is a hit, as in #not_found?.
-    def cas_miss?(value, cas)
-      cache_nils ? cas.zero? : value.nil?
+    def cas_miss?(value, cas, req_options)
+      return false unless value.nil?
+
+      cache_nils || (req_options.is_a?(Hash) && req_options[:cache_nils]) ? cas.zero? : true
     end
 
     def fetch_with_lock_request(key, ttl, lock_ttl, recache_threshold, req_options)
