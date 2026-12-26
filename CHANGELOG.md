@@ -4,6 +4,10 @@ Dalli Changelog
 Unreleased
 ==========
 
+Behavior changes:
+
+- `Client#fetch_with_lock` now returns `nil` while another client is filling a missing key. It returned `""`, which looked like a cached empty string. The new `fallback:` argument sets what to return instead (#1386, #1385)
+
 Bug fixes:
 
 - `Client#cas` now honors `cache_nils: true` passed for one call on a client without the option, as `fetch` does. A stored `nil` was treated as a miss, so the block didn't run and nothing was updated (#1383)

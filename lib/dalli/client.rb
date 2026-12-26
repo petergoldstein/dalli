@@ -372,7 +372,8 @@ module Dalli
     #
     # This method prevents multiple clients from simultaneously regenerating the same
     # cache entry (the "thundering herd" problem). Only one client wins the right to
-    # regenerate; other clients receive the stale value (if available) or wait.
+    # regenerate. Until it stores the new value, other clients receive the stale
+    # value if there is one, or +fallback+ if the key was missing. They don't wait.
     #
     # @param key [String] the cache key
     # @param ttl [Integer] time-to-live for the cached value in seconds
@@ -382,10 +383,17 @@ module Dalli
     #   Can't be nil: without a lock, a miss would never run the block.
     # @param recache_threshold [Integer, nil] if set, win the recache race when the
     #   item's remaining TTL is below this threshold. Useful for proactive recaching.
+    # @param fallback [Object] returned as given when another client is filling the
+    #   key and there is no stale value (default: nil). Pass an object of your own
+    #   to tell this apart from a cached nil, for example to wait and try again.
+    #   An empty string stored with raw: true, or as a binary string with
+    #   string_fastpath, looks the same to memcached as a key being filled, so
+    #   while another client regenerates one this returns the fallback too.
     # @param req_options [Hash] options passed to set operations (e.g., raw: true)
     #
     # @yield Block to regenerate the value (only called if this client won the race)
-    # @return [Object] the cached value (may be stale if another client is regenerating)
+    # @return [Object] the cached value (may be stale if another client is regenerating),
+    #   or +fallback+ if another client is filling a missing key
     #
     # @example Basic usage
     #   client.fetch_with_lock('expensive_key', ttl: 300, lock_ttl: 30) do
@@ -397,7 +405,12 @@ module Dalli
     #     expensive_operation
     #   end
     #
-    def fetch_with_lock(key, ttl: nil, lock_ttl: 30, recache_threshold: nil, req_options: nil, &block)
+    # @example With a fallback while another client fills a missing key
+    #   client.fetch_with_lock('top_posts', ttl: 300, fallback: []) do
+    #     expensive_database_query
+    #   end
+    #
+    def fetch_with_lock(key, ttl: nil, lock_ttl: 30, recache_threshold: nil, fallback: nil, req_options: nil, &block)
       raise ArgumentError, 'Block is required for fetch_with_lock' unless block_given?
 
       # ttl is only used once the block has run; checked now so a bad one
@@ -413,7 +426,7 @@ module Dalli
 
       server = ring.server_for_key(validated_key)
       Instrumentation.trace('fetch_with_lock', trace_attrs('fetch_with_lock', validated_key, server)) do
-        fetch_with_lock_request(validated_key, ttl, lock_ttl, recache_threshold, req_options, &block)
+        fetch_with_lock_request(validated_key, ttl, lock_ttl, recache_threshold, fallback, req_options, &block)
       end
     # Only a retryable error is retried. The NetworkError raised when a server
     # is marked down is final, as in #perform; retrying it looped forever once
@@ -1155,7 +1168,7 @@ module Dalli
       cache_nils || (req_options.is_a?(Hash) && req_options[:cache_nils]) ? cas.zero? : true
     end
 
-    def fetch_with_lock_request(key, ttl, lock_ttl, recache_threshold, req_options)
+    def fetch_with_lock_request(key, ttl, lock_ttl, recache_threshold, fallback, req_options)
       server = ring.server_for_key(key)
       # req_options is the base, not the override: fetch_with_lock's own
       # lock_ttl/recache_threshold parameters must always win, even if a
@@ -1163,9 +1176,10 @@ module Dalli
       meta_options = req_options.is_a?(Hash) ? req_options.dup : {}
       meta_options[:vivify_ttl] = lock_ttl
       meta_options[:recache_ttl] = recache_threshold
+      meta_options[:return_placeholder] = true
       result = server.request(:meta_get, key, meta_options)
 
-      return result[:value] unless result[:won_recache]
+      return result[:placeholder] ? fallback : result[:value] unless result[:won_recache]
 
       new_val = yield
       set(key, new_val, ttl_or_default(ttl), req_options)

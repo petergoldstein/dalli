@@ -460,6 +460,73 @@ describe 'thundering herd protection' do
         end
       end
 
+      it 'returns nil, or the fallback, while another client fills a missing key' do
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          other = single_server_client(port)
+          fallback = Object.new
+
+          value = dc.fetch_with_lock('filling', ttl: 300) do
+            assert_nil(other.fetch_with_lock('filling', ttl: 300) { flunk 'block called' })
+            assert_nil(other.fetch_with_lock('filling', req_options: { raw: true }) { flunk 'block called' })
+            assert_same fallback, other.fetch_with_lock('filling', fallback: fallback) { flunk 'block called' }
+            'value'
+          end
+
+          assert_equal 'value', value
+          assert_equal('value', other.fetch_with_lock('filling', fallback: fallback) { flunk 'block called' })
+        end
+      end
+
+      it 'returns the old value, even an empty string or nil, while another client recaches it' do
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          other = single_server_client(port)
+
+          [['old', nil], ['', nil], [nil, nil], ['', { string_fastpath: true }]].each do |old, req_options|
+            dc.set('recaching', old, 20, req_options)
+            called = false
+            dc.fetch_with_lock('recaching', ttl: 300, recache_threshold: 60) do
+              called = true
+              seen = other.fetch_with_lock('recaching', recache_threshold: 60, fallback: :fallback) do
+                flunk 'block called'
+              end
+
+              old.nil? ? assert_nil(seen) : assert_equal(old, seen)
+              'new'
+            end
+
+            assert called, 'the first client should win the recache'
+          end
+        end
+      end
+
+      it 'returns a cached empty string that nobody is recaching, raw or not' do
+        memcached_persistent(:meta) do |dc|
+          dc.flush
+
+          [nil, { raw: true }].each do |req_options|
+            dc.set('empty', '', 300, req_options)
+
+            assert_equal('', dc.fetch_with_lock('empty', fallback: :fallback, req_options: req_options) { flunk })
+          end
+        end
+      end
+
+      it 'returns the fallback while another client refills an invalidated key with no value' do
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          other = single_server_client(port)
+          dc.set('tombstone', 'old', 300)
+          dc.delete('tombstone', invalidate: true, tombstone_ttl: 30, drop_value: true)
+
+          dc.fetch_with_lock('tombstone', ttl: 300) do
+            assert_equal(:fallback, other.fetch_with_lock('tombstone', fallback: :fallback) { flunk 'block called' })
+            'new'
+          end
+        end
+      end
+
       it 'requires a block' do
         memcached_persistent(:meta) do |dc|
           assert_raises(ArgumentError) do
