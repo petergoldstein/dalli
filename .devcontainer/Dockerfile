@@ -1,4 +1,4 @@
-FROM ruby:4.0-trixie@sha256:d5115d88dd8b35eaea515d02f12c29aba5d2c4db287016914201b2f008a76476
+FROM ruby:4.0-trixie@sha256:cac7ef0b451e3e19621bc7991f8dd0dd045f4ee57fe208ffbd2e23a9cfc38d49
 
 # Install dependencies
 RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
