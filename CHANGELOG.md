@@ -7,7 +7,7 @@ Unreleased
 Behavior changes:
 
 - `Client#fetch_with_lock` now returns `nil` while another client is filling a missing key. It returned `""`, which looked like a cached empty string. The new `fallback:` argument sets what to return instead (#1386, #1385)
-- `Client#get`, `gat`, `fetch`, `get_multi`, `get_multi_cas`, `get_cas` and `cas` now treat a key that another client is filling with `fetch_with_lock` as a miss. They returned `""`, or passed it to the block. `fetch` runs its block and returns the value without storing it, since the other client is about to store its own (#1385)
+- `Client#get`, `gat`, `fetch`, `get_multi`, `get_multi_cas`, `get_cas` and `cas` now treat a key that another client is filling with `fetch_with_lock` as a miss. They returned `""`, or passed it to the block. `fetch` runs its block and returns the value without storing it, since the other client is about to store its own (#1392, #1385)
 
 Bug fixes:
 
