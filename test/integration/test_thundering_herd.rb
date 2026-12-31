@@ -412,6 +412,127 @@ describe 'thundering herd protection' do
       end
     end
 
+    describe 'reads while another client fills a missing key' do
+      # Yields a second client while the first holds the lock on 'filling'
+      def while_filling(client_options = {})
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          dc.fetch_with_lock('filling', ttl: 300) do
+            yield single_server_client(port, client_options), port
+            'value'
+          end
+
+          assert_equal 'value', dc.get('filling', { raw: false }) unless client_options[:raw]
+        end
+      end
+
+      it 'is a miss for get and gat' do
+        while_filling do |other|
+          assert_nil other.get('filling')
+          assert_nil other.get('filling', raw: true)
+          assert_same Dalli::NOT_FOUND, other.get('filling', cache_nils: true)
+          assert_nil other.gat('filling', 30)
+        end
+      end
+
+      it 'is a miss for a raw client' do
+        while_filling(raw: true) do |other|
+          assert_nil other.get('filling')
+          assert_empty other.get_multi('filling')
+        end
+      end
+
+      it 'runs the block of fetch without storing its value' do
+        [{}, { cache_nils: true }].each do |options|
+          while_filling(options) do |other|
+            assert_nil other.fetch('filling')
+            assert_equal('mine', other.fetch('filling') { 'mine'.dup })
+            assert_nil other.get('filling')
+          end
+        end
+      end
+
+      it 'leaves the key out of get_multi and get_multi_cas, on one server or several' do
+        while_filling do |other, port|
+          other.set('other', 'here')
+
+          # Two names for one server, to take the multi-server path
+          several = Dalli::Client.new(["localhost:#{port}", "127.0.0.1:#{port}"])
+          [other, several].each do |client|
+            assert_equal({ 'other' => 'here' }, client.get_multi('filling', 'other'))
+            assert_equal(%w[other], client.get_multi_cas('filling', 'other').keys)
+          end
+        end
+      end
+
+      it "gives get_cas nil and the placeholder's CAS" do
+        while_filling do |other|
+          value, cas = other.get_cas('filling')
+
+          assert_nil value
+          assert_operator cas, :positive?
+          assert_equal 2, other.get_cas('filling').size
+        end
+      end
+
+      it 'is a miss for cas, and cas! replaces the placeholder' do
+        [{}, { cache_nils: true }].each do |options|
+          while_filling(options) do |other|
+            assert_nil(other.cas('filling') { flunk 'block called' })
+            assert(other.cas!('filling') do |value|
+              assert_nil value
+              'mine'
+            end)
+            assert_equal 'mine', other.get('filling')
+          end
+        end
+      end
+
+      it 'still returns old values, including an empty string, while they are regenerated' do
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          other = single_server_client(port)
+
+          ['old', ''].each do |old|
+            dc.set('recaching', old, 20)
+            dc.fetch_with_lock('recaching', ttl: 300, recache_threshold: 60) do
+              assert_equal old, other.get('recaching')
+              assert_equal({ 'recaching' => old }, other.get_multi('recaching'))
+              assert_equal old, other.get_cas('recaching').first
+              'new'
+            end
+          end
+        end
+      end
+
+      # The key's own name must not be read as the Z or X flag
+      it 'still returns raw empty strings, whatever the key' do
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          several = Dalli::Client.new(["localhost:#{port}", "127.0.0.1:#{port}"])
+          %w[Z X empty].each { |key| dc.set(key, '', 300, raw: true) }
+
+          [dc, several].each do |client|
+            assert_equal({ 'Z' => '', 'X' => '', 'empty' => '' }, client.get_multi('Z', 'X', 'empty'))
+            assert_equal '', client.get('Z')
+            assert_equal '', client.get_cas('Z').first
+          end
+        end
+      end
+
+      it 'still returns an empty string for an invalidated key with no value' do
+        memcached_persistent(:meta) do |dc|
+          dc.flush
+          dc.set('tombstone', 'old', 300)
+          dc.delete('tombstone', invalidate: true, tombstone_ttl: 30, drop_value: true)
+
+          # The first read of an invalidated item gets the W flag, later ones Z
+          3.times { assert_equal '', dc.get('tombstone') }
+          assert_equal({ 'tombstone' => '' }, dc.get_multi('tombstone'))
+        end
+      end
+    end
+
     describe 'fetch_with_lock' do
       it 'raises ArgumentError before sending anything for a nil lock_ttl' do
         memcached_persistent(:meta) do |dc|
