@@ -8,6 +8,16 @@ describe Dalli::Protocol::ServerConfigParser do
     let(:weight) { rand(1..5) }
 
     describe 'when the string is not an memcached URI' do
+      it 'reads zero-padded TCP ports and weights as decimal' do
+        assert_equal ['localhost', 11_211, :tcp, 10, {}],
+                     Dalli::Protocol::ServerConfigParser.parse('localhost:011211:010')
+      end
+
+      it 'accepts decimal digits 8 and 9 in a zero-padded socket weight' do
+        assert_equal ['/tmp/dalli.sock', nil, :unix, 89, {}],
+                     Dalli::Protocol::ServerConfigParser.parse('/tmp/dalli.sock:089')
+      end
+
       describe 'tcp' do
         describe 'when the hostname is a domain name' do
           let(:hostname) { "a#{SecureRandom.hex(5)}.b#{SecureRandom.hex(3)}.#{%w[net com edu].sample}" }

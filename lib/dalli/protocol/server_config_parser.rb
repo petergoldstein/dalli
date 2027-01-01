@@ -75,13 +75,13 @@ module Dalli
       end
 
       def self.normalize_port(port)
-        Integer(port || DEFAULT_PORT)
+        port.is_a?(String) ? Integer(port, 10) : port || DEFAULT_PORT
       end
 
       # A weight below 1 gives the server no points on the ring, and if every
       # server has one the ring divides by a zero total weight.
       def self.normalize_weight(weight, str)
-        value = Integer(weight || DEFAULT_WEIGHT)
+        value = weight ? Integer(weight, 10) : DEFAULT_WEIGHT
         raise ArgumentError, "Server weight must be at least 1, got #{value} in #{str}" if value < 1
 
         value
