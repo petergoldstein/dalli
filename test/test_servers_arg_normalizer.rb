@@ -64,6 +64,22 @@ describe Dalli::ServersArgNormalizer do
       end
     end
 
+    describe 'when entries are separated by a comma and a space' do
+      let(:arg) { 'example.com:1234, 127.0.0.1:11111 , abc.def.com:7890' }
+
+      it 'strips whitespace around each entry' do
+        assert_equal ['example.com:1234', '127.0.0.1:11111', 'abc.def.com:7890'], subject
+      end
+    end
+
+    describe 'when an entry is only whitespace' do
+      let(:arg) { ['example.com:1234', ' ', '127.0.0.1:11111'] }
+
+      it 'discards the whitespace-only entry' do
+        assert_equal ['example.com:1234', '127.0.0.1:11111'], subject
+      end
+    end
+
     describe 'when the argument is an array of strings' do
       describe 'when there is a single entry, with no commas' do
         let(:server1) { 'example.com:1234' }
