@@ -11,7 +11,7 @@ Behavior changes:
 
 Bug fixes:
 
-- A plain read (`get`, `gat`, `touch`, `fetch`, `get_cas`, `get_multi` and the other batch reads) of a key deleted with `invalidate: true` no longer stops `fetch_with_lock` from regenerating it. memcached gives the right to regenerate to the first client that reads the key, whatever the read; these reads now hand it back. That takes two more round trips, only while the key is invalidated (#1393)
+- A plain read (`get`, `gat`, `touch`, `fetch`, `get_cas`, `get_multi` and the other batch reads) of a key deleted with `invalidate: true` no longer stops `fetch_with_lock` from regenerating it. memcached gives the right to regenerate to the first client that reads the key, whatever the read; these reads now hand it back. That takes two more round trips, only while the key is invalidated (#1394, #1393)
 - Server ports and weights with leading zeros are now read as decimal, so `localhost:011211:010` selects port 11211 with weight 10 instead of port 4745 with weight 8 (#1391, @RahifMansoor)
 - `Client#cas` now honors `cache_nils: true` passed for one call on a client without the option, as `fetch` does. A stored `nil` was treated as a miss, so the block didn't run and nothing was updated (#1383)
 - `Client#fetch_with_lock` now raises `ArgumentError` for `lock_ttl: nil`. No lock was taken, so a miss returned `nil` without running the block and nothing was ever cached (#1384)
