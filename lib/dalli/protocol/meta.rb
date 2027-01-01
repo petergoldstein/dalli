@@ -521,6 +521,8 @@ module Dalli
         return unless key
 
         raise_unexpected_reply_key(key) if unexpected_reply_key?(key)
+        return if size.zero? && processor.placeholder_line?(line)
+
         bitflags = is_raw ? 0 : processor.bitflags_from_va_line(line)
         [key, @value_marshaller.retrieve(value, bitflags)]
       end
