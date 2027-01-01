@@ -11,7 +11,7 @@ Behavior changes:
 
 Bug fixes:
 
-- Server ports and weights with leading zeros are now read as decimal, so "localhost:011211:010" selects port 11211 with weight 10 instead of port 4745 with weight 8 (RahifMansoor)
+- Server ports and weights with leading zeros are now read as decimal, so `localhost:011211:010` selects port 11211 with weight 10 instead of port 4745 with weight 8 (#1391, @RahifMansoor)
 - `Client#cas` now honors `cache_nils: true` passed for one call on a client without the option, as `fetch` does. A stored `nil` was treated as a miss, so the block didn't run and nothing was updated (#1383)
 - `Client#fetch_with_lock` now raises `ArgumentError` for `lock_ttl: nil`. No lock was taken, so a miss returned `nil` without running the block and nothing was ever cached (#1384)
 
