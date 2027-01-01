@@ -65,7 +65,11 @@ module Dalli
           # A hit ("VA <size> f<flags>") is parsed in place rather than split
           # into tokens, which saves several allocations on the hottest path.
           if line&.start_with?(VA_PREFIX)
-            return retrieve(read_data(size_from_va_line(line)), raw ? 0 : bitflags_from_va_line(line), raw)
+            size = size_from_va_line(line)
+            value = read_data(size)
+            return cache_nils ? ::Dalli::NOT_FOUND : nil if size.zero? && placeholder_line?(line)
+
+            return retrieve(value, raw ? 0 : bitflags_from_va_line(line), raw)
           end
 
           tokens = line&.split || []
@@ -81,6 +85,8 @@ module Dalli
           end
         end
 
+        # Returns [value, cas], or [nil, cas, true] for the stub of a key that
+        # another client is filling (see placeholder_line?)
         def meta_get_with_value_and_cas(raw: false)
           tokens = error_on_unexpected!(T_VA_EN_HD)
           return [nil, 0] if tokens.first == EN
@@ -88,7 +94,11 @@ module Dalli
           cas = cas_from_tokens(tokens)
           return [nil, cas] unless tokens.first == VA
 
-          [retrieve(read_data(tokens[1].to_i), raw ? 0 : bitflags_from_tokens(tokens), raw), cas]
+          size = tokens[1].to_i
+          value = read_data(size)
+          return [nil, cas, true] if size.zero? && placeholder_line?(tokens.join(' '))
+
+          [retrieve(value, raw ? 0 : bitflags_from_tokens(tokens), raw), cas]
         end
 
         def meta_get_without_value
@@ -364,6 +374,11 @@ module Dalli
 
           key = key.delete_prefix!('k')
           key = KeyRegularizer.decode(key) if base64
+          # Skipped, so the key is left out of the result like a miss. Checked on
+          # the header: the key's token has lost its prefix by now, so a key
+          # named "Z" would look like the flag.
+          return [false, 0, key, nil, resp_size] if body_len.zero? && placeholder_line?(header)
+
           # The full response is in our buffer, so parse it and return
           # the values
           begin
@@ -500,6 +515,14 @@ module Dalli
           stop = line.index(' ', start) || line.index(TERMINATOR, start) || line.bytesize
           key = line.byteslice(start, stop - start)
           base64_flag_in_line?(line) ? KeyRegularizer.decode(key) : key
+        end
+
+        # Whether the VA line of an empty item is the stub that the N flag left
+        # while another client fills the key: the lock is held (Z), and there
+        # are no bitflags. An invalidated item (X) had a value, so it's a hit.
+        def placeholder_line?(line)
+          tokens = line.split
+          tokens.include?('Z') && !tokens.include?('X') && bitflags_from_va_line(line).zero?
         end
 
         def base64_flag_in_line?(line)

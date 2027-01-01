@@ -96,6 +96,12 @@ module Dalli
     # If a value is not found, then +nil+ is returned, or Dalli::NOT_FOUND with
     # cache_nils: true in req_options, which tells a miss from a stored nil. The
     # client's :cache_nils option doesn't change what a miss returns.
+    #
+    # A key that another client is filling with #fetch_with_lock is a miss until
+    # the value is stored. memcached can't tell it from an empty string stored
+    # with raw: true (or a binary one with string_fastpath) that another client
+    # is regenerating, so that is a miss too. The same goes for #gat, #fetch,
+    # #get_multi, #get_multi_cas, #get_cas and #cas.
     def get(key, req_options = nil)
       validate_routing_tokens!(req_options)
       perform(:get, key, req_options)
@@ -123,6 +129,10 @@ module Dalli
     ##
     # Get the value and CAS ID associated with the key.  If a block is provided,
     # value and CAS will be passed to the block.
+    #
+    # On a miss the value is nil and the CAS is 0. While another client is
+    # filling the key with #fetch_with_lock, the value is nil and the CAS is the
+    # placeholder's, so #set_cas can replace it.
     def get_cas(key, req_options = nil)
       validate_routing_tokens!(req_options)
       (value, cas) = perform(:cas, key, req_options)
@@ -354,6 +364,9 @@ module Dalli
     # and a block is given, the block will be invoked and its return value
     # written to the cache and returned. :cache_nils can be set on the client, or
     # in req_options for one call.
+    #
+    # While another client is filling the key with #fetch_with_lock, the block is
+    # invoked and its value returned, but not stored: the other client's will be.
     def fetch(key, ttl = nil, req_options = nil)
       req_options = req_options.nil? ? CACHE_NILS : req_options.merge(CACHE_NILS) if cache_nils
       ttl = ttl_or_default(ttl)
@@ -1148,8 +1161,8 @@ module Dalli
     def cas_core(key, always_set, ttl = nil, req_options = nil)
       validate_routing_tokens!(req_options)
       ttl = ttl_or_default(ttl)
-      (value, cas) = perform(:cas, key, req_options)
-      return if !always_set && cas_miss?(value, cas, req_options)
+      (value, cas, placeholder) = perform(:cas, key, req_options)
+      return if !always_set && (placeholder || cas_miss?(value, cas, req_options))
 
       newvalue = yield(value)
       # A CAS of 0 means the key was missing. A set with CAS 0 is unconditional,
