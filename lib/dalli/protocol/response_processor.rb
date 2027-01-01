@@ -34,11 +34,15 @@ module Dalli
         FLAGS_TOKEN_PREFIX = ' f'
         CAS_TOKEN_PREFIX = ' c'
         KEY_TOKEN_PREFIX = ' k'
+        # memcached puts W last, after the flags that were asked for and X
+        WON_RECACHE_SUFFIX = ' W'
         BYTE_B = 'b'.ord
         BYTE_C = 'c'.ord
         BYTE_F = 'f'.ord
         BYTE_K = 'k'.ord
         BYTE_S = 's'.ord
+        BYTE_W = 'W'.ord
+        BYTE_SPACE = ' '.ord
         BYTE_CR = "\r".ord
         BYTE_LF = "\n".ord
 
@@ -57,11 +61,18 @@ module Dalli
           @value_marshaller = value_marshaller
         end
 
+        # Whether the last get, gat, touch or cas reply gave this client the
+        # right to regenerate an invalidated item; see Meta#release_recache
+        def won_recache?
+          @won_recache
+        end
+
         # raw: true (a request made with raw: true) returns the value as stored,
         # ignoring any flags in the reply. The request didn't ask for flags, so
         # a reply carrying them anyway must not get the value deserialized.
         def meta_get_with_value(cache_nils: false, raw: false)
           line = read_line
+          @won_recache = line&.end_with?(WON_RECACHE_SUFFIX)
           # A hit ("VA <size> f<flags>") is parsed in place rather than split
           # into tokens, which saves several allocations on the hottest path.
           if line&.start_with?(VA_PREFIX)
@@ -89,6 +100,7 @@ module Dalli
         # another client is filling (see placeholder_line?)
         def meta_get_with_value_and_cas(raw: false)
           tokens = error_on_unexpected!(T_VA_EN_HD)
+          @won_recache = tokens.last == 'W'
           return [nil, 0] if tokens.first == EN
 
           cas = cas_from_tokens(tokens)
@@ -103,7 +115,22 @@ module Dalli
 
         def meta_get_without_value
           tokens = error_on_unexpected!(T_EN_HD)
+          @won_recache = tokens.last == 'W'
           tokens.first == EN ? nil : true
+        end
+
+        # The CAS of an item that is still invalidated, from the reply to a get
+        # of its CAS alone, or nil
+        def stale_item_cas
+          tokens = next_line_to_tokens
+          return unless tokens.first == HD && stale_from_tokens(tokens)
+
+          cas = cas_from_tokens(tokens)
+          cas if cas.positive?
+        end
+
+        def skip_reply
+          read_line
         end
 
         # Returns a hash with all requested metadata:
@@ -374,6 +401,7 @@ module Dalli
 
           key = key.delete_prefix!('k')
           key = KeyRegularizer.decode(key) if base64
+          (@won_recache_keys ||= []) << key if header.end_with?(WON_RECACHE_SUFFIX)
           # Skipped, so the key is left out of the result like a miss. Checked on
           # the header: the key's token has lost its prefix by now, so a key
           # named "Z" would look like the flag.
@@ -423,6 +451,9 @@ module Dalli
           return [false, resp_size] unless key
 
           key = KeyRegularizer.decode(key) if base64
+          if buf.getbyte(term_idx - 1) == BYTE_W && buf.getbyte(term_idx - 2) == BYTE_SPACE
+            (@won_recache_keys ||= []) << key
+          end
           begin
             value = retrieve(buf.byteslice(offset + header_len, size), raw ? 0 : bitflags || 0, raw)
           rescue Dalli::UnmarshalError => e
@@ -445,6 +476,14 @@ module Dalli
           error = @unmarshal_error
           @unmarshal_error = nil
           error
+        end
+
+        # Returns the keys of the pipelined replies that gave this client the
+        # right to regenerate an invalidated item, if any, and forgets them
+        def take_won_recache_keys
+          keys = @won_recache_keys
+          @won_recache_keys = nil
+          keys
         end
 
         # Values from a raw request are returned as stored

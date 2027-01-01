@@ -157,6 +157,18 @@ describe Dalli::Protocol::Meta::ResponseProcessor do
     end
   end
 
+  describe '#stale_item_cas' do
+    it 'returns the CAS only for an item that is still invalidated' do
+      { 'HD c7 Z X' => 7, 'HD c7 X W' => 7, 'HD c7' => nil, 'HD X' => nil, 'EN' => nil,
+        'CLIENT_ERROR bad' => nil }.each do |line, cas|
+        expect_read_line(line)
+
+        cas ? assert_equal(cas, processor.stale_item_cas) : assert_nil(processor.stale_item_cas)
+      end
+      io_source.verify
+    end
+  end
+
   describe '#meta_get_with_value_and_cas' do
     it 'returns [value, cas] tuple on success' do
       test_value = { key: 'value' }

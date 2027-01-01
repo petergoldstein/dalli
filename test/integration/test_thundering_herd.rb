@@ -526,9 +526,105 @@ describe 'thundering herd protection' do
           dc.set('tombstone', 'old', 300)
           dc.delete('tombstone', invalidate: true, tombstone_ttl: 30, drop_value: true)
 
-          # The first read of an invalidated item gets the W flag, later ones Z
           3.times { assert_equal '', dc.get('tombstone') }
           assert_equal({ 'tombstone' => '' }, dc.get_multi('tombstone'))
+        end
+      end
+    end
+
+    describe 'plain reads of an invalidated key' do
+      reads = {
+        get: ->(dc, key) { dc.get(key) },
+        'get with options': ->(dc, key) { dc.get(key, raw: true) },
+        gat: ->(dc, key) { dc.gat(key, 100) },
+        touch: ->(dc, key) { dc.touch(key, 100) },
+        fetch: ->(dc, key) { dc.fetch(key) { flunk 'block called' } },
+        get_cas: ->(dc, key) { dc.get_cas(key) },
+        get_multi: ->(dc, key) { dc.get_multi(key, 'missing') },
+        'get_multi with a block': ->(dc, key) { dc.get_multi(key, 'missing') { |_key, _value| nil } },
+        get_multi_cas: ->(dc, key) { dc.get_multi_cas(key, 'missing') },
+        get_multi_with_metadata: ->(dc, key) { dc.get_multi_with_metadata(key, 'missing') }
+      }
+
+      def invalidate(client, key, **options)
+        client.set(key, 'old', 300)
+        client.delete(key, { invalidate: true, tombstone_ttl: 200 }.merge(options))
+      end
+
+      def assert_regenerates(client, key)
+        assert_equal('new', client.fetch_with_lock(key, ttl: 300, fallback: :fallback) { 'new' })
+        assert_equal 'new', client.get(key)
+      end
+
+      reads.each do |name, read|
+        it "leave regenerating it to fetch_with_lock after #{name}" do
+          memcached_persistent(:meta) do |dc, port|
+            dc.flush
+            several = Dalli::Client.new(["localhost:#{port}", "127.0.0.1:#{port}"])
+            # The space makes the key base64-encoded
+            keys = ['plain', 'with space']
+
+            [dc, several].each do |client|
+              keys.each do |key|
+                invalidate(client, key)
+                2.times { instance_exec(client, key, &read) }
+
+                assert_regenerates(client, key)
+              end
+
+              invalidate(client, 'dropped', drop_value: true)
+              instance_exec(client, 'dropped', &read)
+
+              assert_regenerates(client, 'dropped')
+            end
+          end
+        end
+      end
+
+      it 'keep its value, CAS and TTL' do
+        memcached_persistent(:meta) do |dc|
+          dc.flush
+          invalidate(dc, 'key')
+          value, cas = dc.get_cas('key')
+
+          assert_equal ['old', cas], [value, dc.get_cas('key').last]
+          result = dc.get_with_metadata('key', return_ttl_remaining: true)
+
+          assert result[:stale]
+          assert_includes 190..200, result[:ttl_remaining]
+          assert dc.set_cas('key', 'mine', cas)
+        end
+      end
+
+      it "don't take it from a client that is regenerating it" do
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          other = single_server_client(port)
+          invalidate(dc, 'key')
+
+          dc.fetch_with_lock('key', ttl: 300) do
+            reads.each_value { |read| instance_exec(other, 'key', &read) }
+
+            assert_equal('old', other.fetch_with_lock('key') { flunk 'block called' })
+            'new'
+          end
+        end
+      end
+
+      it 'work for more keys than are released or sent at once' do
+        memcached_persistent(:meta) do |dc, port|
+          dc.flush
+          several = Dalli::Client.new(["localhost:#{port}", "127.0.0.1:#{port}"])
+          keys = Array.new(250) { |i| "key#{i}" }
+          # Enough for the interleaved path on both servers
+          missing = Array.new(Dalli::PipelinedGetter::INTERLEAVE_THRESHOLD * 3) { |i| "missing#{i}" }
+
+          { dc => [], several => missing }.each do |client, others|
+            keys.each { |key| invalidate(client, key) }
+
+            assert_equal keys.size, client.get_multi(keys + others).size
+            keys.each { |key| assert_regenerates(client, key) }
+          end
         end
       end
     end
