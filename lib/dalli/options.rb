@@ -49,6 +49,12 @@ module Dalli
       end
     end
 
+    def pipeline_release_recaches(...)
+      @lock.synchronize do
+        super
+      end
+    end
+
     def lock!
       @lock.mon_enter
     end

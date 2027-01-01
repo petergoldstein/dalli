@@ -160,6 +160,9 @@ module Dalli
     #   - :value - the cached value (or nil on miss; Dalli::NOT_FOUND on miss with
     #     cache_nils: true in options)
     #   - :cas - the CAS value
+    #   - :won_recache - true when this client should regenerate the value.
+    #     memcached tells only one client, so if this one doesn't, no
+    #     #fetch_with_lock call will until the key is set again or expires
     #   - :miss - true when the key does not exist.  Always present.  Prefer it
     #     over a nil :value, which cannot distinguish a miss from a stored nil
     #     under cache_nils
@@ -666,7 +669,9 @@ module Dalli
     #   #get_with_metadata and #get_multi_with_metadata, and the existing value
     #   is still readable unless `:drop_value` is also set. A tombstoned key is
     #   *not* a miss, which lets a reader tell "another process is repopulating
-    #   this" apart from "this was never here".
+    #   this" apart from "this was never here". The next #fetch_with_lock
+    #   regenerates the value. Until something does, other reads of the key take
+    #   two more round trips, to leave that to #fetch_with_lock.
     # - `:tombstone_ttl` (Integer seconds) — how long the stale marker lives.
     #   Requires `:invalidate`; memcached only honors the TTL on a delete when
     #   it accompanies the invalidate flag, so passing it alone raises

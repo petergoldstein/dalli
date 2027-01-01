@@ -47,6 +47,7 @@ module Dalli
           # Stores partial results collected during interleaved send phase
           @partial_results = {}
           @unmarshal_error = nil
+          @req_options = req_options
           @caller_keys = @key_manager.caller_keys_by_wire_key(keys.flatten)
           setup_requests(servers, @caller_keys.keys, req_options, return_cas: return_cas)
 
@@ -247,13 +248,26 @@ module Dalli
         yield caller_key, [value, cas] if caller_key
       end
 
-      server.pipeline_complete?
+      return false unless server.pipeline_complete?
+
+      release_recaches(server)
+      true
     rescue Dalli::UnmarshalError => e
       # Raised by the caller's block, with replies still to read
       raise unless server.pipeline_complete?
 
+      release_recaches(server)
       @unmarshal_error ||= e
       true
+    end
+
+    # The values are already yielded, so a failure here doesn't fail the
+    # get_multi or start it again.
+    def release_recaches(server)
+      server.pipeline_release_recaches(@req_options)
+    rescue Dalli::DalliError => e
+      Dalli.logger.debug { e.inspect }
+      Dalli.logger.debug { "unable to release invalidated keys on server #{server.name}" }
     end
 
     def servers_with_response(servers, timeout)

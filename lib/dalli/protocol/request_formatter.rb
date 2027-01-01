@@ -157,7 +157,7 @@ module Dalli
         # - drop_value (x flag): remove the item's value but leave the item, so a
         #   tombstone can be left without retaining the old payload.
         def meta_delete(key:, cas: nil, ttl: nil, quiet: false, stale: false, drop_value: false,
-                        p_token: nil, l_token: nil)
+                        new_cas: nil, p_token: nil, l_token: nil)
           # Message uses this method's own parameter names (ttl/stale), not the
           # client-facing tombstone_ttl/invalidate names Dalli::Client validates
           # against -- this guard is also reachable by internal callers (tests,
@@ -166,6 +166,7 @@ module Dalli
 
           cmd = "md #{encoded_key(key)}"
           cmd << cas_string(cas)
+          cmd << " E#{parse_to_64_bit_int(:new_cas, new_cas)}" if new_cas # CAS for the item left by I
           cmd << ' I' if stale # Mark stale instead of deleting
           cmd << " T#{ttl_flag(:ttl, ttl)}" if ttl
           cmd << ' x' if drop_value # Drop the value but keep the item

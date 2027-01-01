@@ -14,6 +14,10 @@ module Dalli
     class Meta < Base
       TERMINATOR = "\r\n"
 
+      # The end of a reply line with the W flag; see #release_recache
+      WON_RECACHE_LINE_END = " W\r\n"
+      private_constant :WON_RECACHE_LINE_END
+
       def response_processor
         @response_processor ||= ResponseProcessor.new(@connection_manager, @value_marshaller)
       end
@@ -27,7 +31,9 @@ module Dalli
         # Fast path for the common case of no per-request options (nil or false)
         unless options
           flushed_write(RequestFormatter.plain_meta_get(key, raw_mode?))
-          return response_processor.meta_get_with_value
+          value = response_processor.meta_get_with_value
+          release_recache([key]) if response_processor.won_recache?
+          return value
         end
 
         # Skip bitflags in raw mode - saves 2 bytes per request and skips parsing
@@ -38,7 +44,9 @@ module Dalli
                 RequestFormatter.plain_meta_get(key, skip_flags)
               end
         flushed_write(req)
-        response_processor.meta_get_with_value(cache_nils: cache_nils?(options), raw: raw_request?(options))
+        value = response_processor.meta_get_with_value(cache_nils: cache_nils?(options), raw: raw_request?(options))
+        release_recache([key], options) if response_processor.won_recache?
+        value
       end
 
       def quiet_get_request(key, options = nil)
@@ -59,14 +67,18 @@ module Dalli
         skip_flags = raw_mode? || (options && options[:raw])
         req = RequestFormatter.meta_get(key: key, ttl: ttl, skip_flags: skip_flags, **routing_token_kwargs(options))
         flushed_write(req)
-        response_processor.meta_get_with_value(cache_nils: cache_nils?(options), raw: raw_request?(options))
+        value = response_processor.meta_get_with_value(cache_nils: cache_nils?(options), raw: raw_request?(options))
+        release_recache([key], options) if response_processor.won_recache?
+        value
       end
 
       def touch(key, ttl)
         ttl = TtlSanitizer.sanitize(ttl)
         req = RequestFormatter.meta_get(key: key, ttl: ttl, value: false)
         flushed_write(req)
-        response_processor.meta_get_without_value
+        found = response_processor.meta_get_without_value
+        release_recache([key]) if response_processor.won_recache?
+        found
       end
 
       # TODO: This is confusing, as there's a cas command in memcached
@@ -75,7 +87,40 @@ module Dalli
         req = RequestFormatter.meta_get(key: key, value: true, return_cas: true, skip_flags: raw_request?(options),
                                         **routing_token_kwargs(options))
         flushed_write(req)
-        response_processor.meta_get_with_value_and_cas(raw: raw_request?(options))
+        result = response_processor.meta_get_with_value_and_cas(raw: raw_request?(options))
+        release_recache([key], options) if response_processor.won_recache?
+        result
+      end
+
+      # Keys released in one write, few enough that the replies can't fill the
+      # socket buffers while the requests are still being sent
+      RELEASE_BATCH_SIZE = 100
+      private_constant :RELEASE_BATCH_SIZE
+
+      # memcached gives the first client to read an invalidated item, and only
+      # that one, the right to regenerate it (the W flag), whatever the read.
+      # A read that won't regenerate it hands that right back, or
+      # fetch_with_lock would leave it to a client that isn't doing it.
+      #
+      # Marking the item stale again does that. The CAS check leaves alone an
+      # item that was stored or invalidated again since, and giving the item
+      # the same CAS keeps one returned by get_cas valid. The replies are only
+      # skipped: if this fails, the item stays as it was.
+      def release_recache(keys, options = nil)
+        tokens = routing_token_kwargs(options)
+        keys.each_slice(RELEASE_BATCH_SIZE) do |batch|
+          flushed_write(batch.map do |key|
+            RequestFormatter.meta_get(key: key, value: false, return_cas: true, skip_lru_bump: true, **tokens)
+          end.join)
+          releases = batch.filter_map do |key|
+            cas = response_processor.stale_item_cas
+            RequestFormatter.meta_delete(key: key, cas: cas, new_cas: cas, stale: true, **tokens) if cas
+          end
+          next if releases.empty?
+
+          flushed_write(releases.join)
+          releases.each { response_processor.skip_reply }
+        end
       end
 
       # Comprehensive meta get with support for all metadata flags.
@@ -415,7 +460,7 @@ module Dalli
         buffer = RequestFormatter.multi_meta_get(keys, skip_flags: is_raw, **routing_token_kwargs(options))
         flushed_write(buffer)
         buffer.clear
-        read_multi_get_responses(is_raw, keys)
+        read_multi_get_responses(is_raw, keys, options)
       end
 
       # Stale-aware bulk get.  Returns { key => { value:, cas:, stale:, miss: } }
@@ -432,14 +477,15 @@ module Dalli
                                                        **routing_token_kwargs(options))
         flushed_write(buffer)
         buffer.clear
-        read_multi_metadata_responses(is_raw, keys)
+        read_multi_metadata_responses(is_raw, keys, options)
       end
 
       # Unlike read_multi_get_responses this locates tokens by flag rather than
       # by position, because the c flag shifts the key's index.
-      def read_multi_metadata_responses(is_raw, keys)
+      def read_multi_metadata_responses(is_raw, keys, options = nil)
         expect_reply_keys(keys)
         hash = {}
+        won_recache = nil
         unmarshal_error = nil
         replies = 0
         while (line = @connection_manager.read_line)
@@ -450,6 +496,7 @@ module Dalli
 
           next unless line.start_with?('VA ')
 
+          (won_recache ||= []) << response_processor.key_from_va_line(line) if line.end_with?(WON_RECACHE_LINE_END)
           tokens = line.chomp!(TERMINATOR).split
           size = tokens[1].to_i
           response_processor.check_value_size!(size)
@@ -469,6 +516,7 @@ module Dalli
             unmarshal_error ||= e
           end
         end
+        release_recache(won_recache.compact, options) if won_recache
         raise unmarshal_error if unmarshal_error
 
         hash
@@ -477,9 +525,10 @@ module Dalli
       # A value that can't be deserialized raises Dalli::UnmarshalError, as
       # get does, but only after the rest of the replies are read, so the
       # connection is left in step. The first such error is raised.
-      def read_multi_get_responses(is_raw, keys)
+      def read_multi_get_responses(is_raw, keys, options = nil)
         expect_reply_keys(keys)
         hash = {}
+        won_recache = nil
         unmarshal_error = nil
         replies = 0
         while (line = @connection_manager.read_line)
@@ -490,6 +539,7 @@ module Dalli
 
           next unless line.start_with?('VA ')
 
+          (won_recache ||= []) << response_processor.key_from_va_line(line) if line.end_with?(WON_RECACHE_LINE_END)
           begin
             key, value = parse_multi_get_value(line, is_raw)
           rescue Dalli::UnmarshalError => e
@@ -498,6 +548,7 @@ module Dalli
           end
           hash[key] = value if key
         end
+        release_recache(won_recache.compact, options) if won_recache
         raise unmarshal_error if unmarshal_error
 
         hash

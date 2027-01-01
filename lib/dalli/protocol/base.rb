@@ -263,6 +263,13 @@ module Dalli
         !response_buffer.in_progress?
       end
 
+      # Hands back the right to regenerate the invalidated items that the
+      # finished pipelined get read; see Meta#release_recache
+      def pipeline_release_recaches(options = nil)
+        keys = response_processor.take_won_recache_keys
+        request(:release_recache, keys, options) if keys
+      end
+
       # Replies that arrived while the request was sent, which IO.select
       # can't see (see ConnectionManager#send_while_reading)
       def held_replies?
@@ -475,8 +482,9 @@ module Dalli
         # the expected state before pipeline_response_setup is called.
         response_buffer.clear
         response_buffer.raw = raw_request?(options)
-        # Drops an error held from a get_multi that stopped early
+        # Drops an error and keys held from a get_multi that stopped early
         response_processor.take_unmarshal_error
+        response_processor.take_won_recache_keys
         expect_reply_keys(keys)
 
         # The terminating noop is sent by pipeline_response_setup
@@ -491,8 +499,9 @@ module Dalli
         # left by an earlier get_multi that stopped early belong to its replies.
         response_buffer.reset
         response_buffer.raw = raw_request?(options)
-        # Drops an error held from a get_multi that stopped early
+        # Drops an error and keys held from a get_multi that stopped early
         response_processor.take_unmarshal_error
+        response_processor.take_won_recache_keys
         expect_reply_keys(keys)
 
         keys.each_slice(chunk_size) do |chunk|
