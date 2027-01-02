@@ -38,7 +38,12 @@ module Dalli
     def self.normalize_servers(arg)
       arg = apply_defaults(arg)
       validate_type(arg)
-      Array(arg).flat_map { |s| s.split(',') }.reject(&:empty?).map { |s| without_credentials(s) }
+      # Entries are stripped, so the natural "host1:11211, host2:11211"
+      # spelling (as often written in MEMCACHE_SERVERS) does not leave a
+      # leading space on every hostname after the first, which would then
+      # fail DNS resolution for those servers.
+      Array(arg).flat_map { |s| s.split(',') }.map(&:strip).reject(&:empty?)
+                .map { |s| without_credentials(s) }
     end
 
     # Dalli 5 doesn't use credentials in a memcached:// URI, so they are
